@@ -26,7 +26,7 @@ name: fogproject test suite
 
 on:
   workflow_call:
-    # Both inputs default to the caller's own event, so fogproject's six-line
+    # repository and branch default to the caller's own event, so fogproject's six-line
     # stub keeps working unchanged and every existing pull request behaves
     # exactly as before.
     #
@@ -47,6 +47,11 @@ on:
         required: false
         type: string
         default: ''
+      advisory_php:
+        description: 'Also run the advisory PHP legs (8.4, 8.5). The release gate sets false.'
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   group: fogproject-tests-${{ github.event.pull_request.number || github.ref }}
@@ -54,7 +59,7 @@ concurrency:
 
 jobs:
   suite:
-    name: tests (PHP ${{ matrix.php }})
+    name: tests (PHP ${{ matrix.php }}${{ matrix.advisory && ', advisory' || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -64,6 +69,18 @@ jobs:
         # catches the documented failure where PHP-8-only syntax lints
         # clean and then dies as a bodyless 500 on a 7.4 server.
         php: ['7.4', '8.3']
+        # 8.4 and 8.5 are advisory (forum topic 18333): they show a new PHP
+        # release's breakage before a user's distro ships it. They are not
+        # required checks, and their names carry ", advisory" so the required
+        # "tests (PHP 7.4)" and "tests (PHP 8.3)" contexts keep their names.
+        # Promote one by dropping advisory here and adding it to the
+        # dev-branch ruleset in the same change.
+        #
+        # The release gate (stable-releases.yml) sets advisory_php: false.
+        # A reusable-workflow call fails when ANY of its jobs fails, and the
+        # ruleset does not apply there, so an advisory leg left in would stop
+        # the release and close the release pull request.
+        include: ${{ fromJSON(inputs.advisory_php && '[{"php":"8.4","advisory":true},{"php":"8.5","advisory":true}]' || '[]') }}
 
     steps:
       - name: Check out the pull request
