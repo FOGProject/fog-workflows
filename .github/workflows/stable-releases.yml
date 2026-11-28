@@ -145,6 +145,9 @@ jobs:
     with:
       repository: "FOGProject/fogproject"
       branch: "dev-branch"
+      # Only the required PHP legs gate a release. See advisory_php in
+      # fogproject-tests.yml.
+      advisory_php: false
 
   run-install-tests:
     # Gated on the unit suite: no point spinning up every distro container to

@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   suite:
-    name: tests (PHP ${{ matrix.php }})
+    name: tests (PHP ${{ matrix.php }}${{ matrix.advisory && ', advisory' || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -40,6 +40,13 @@ jobs:
         # syntax, which lints clean and then dies as a bodyless 500 on a 7.4
         # server -- and a plugin fails that way inside somebody else's page.
         php: ['7.4', '8.3']
+        # 8.4 and 8.5 are advisory: see fogproject-tests.yml for why, and
+        # for how to promote one to a required check.
+        include:
+          - php: '8.4'
+            advisory: true
+          - php: '8.5'
+            advisory: true
 
     steps:
       - name: Check out the pull request
