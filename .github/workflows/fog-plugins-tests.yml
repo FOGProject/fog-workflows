@@ -64,6 +64,11 @@ jobs:
           coverage: none
 
       - name: Run the suite
+        # `shell: bash` for pipefail. The default shell is `bash -e {0}` with
+        # no pipefail, so the step took its exit status from tee and a failing
+        # suite reported pass. fos-tests.yml and fogproject-tests.yml already
+        # carry it for the same reason.
+        shell: bash
         run: sh tests/run-all.sh | tee "$RUNNER_TEMP/suite.txt"
 
       - name: Summarize
