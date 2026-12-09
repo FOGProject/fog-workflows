@@ -1,0 +1,160 @@
+name: Merge queue sweep
+
+# Enqueues a pull request that GitHub armed for auto-merge but never queued.
+#
+# WHY: fog-workflows#56. On a merge-queue base, an armed pull request is meant
+# to enter the queue by itself when its required checks pass. Intermittently
+# GitHub misses that checks-passed -> enqueue step: fos#266 sat armed, CLEAN
+# and unqueued until someone disarmed and re-armed it. This sweep finds that
+# state and calls enqueuePullRequest.
+#
+# A pull request is enqueued only when ALL of these hold:
+#   - its base is the repo's queue base (listed below);
+#   - it is not a draft;
+#   - auto-merge is armed (autoMergeRequest is not null);
+#   - it is not already in the queue;
+#   - mergeStateStatus is CLEAN;
+#   - the head commit's check rollup is SUCCESS;
+#   - the last check finished more than 5 minutes ago (gives GitHub's own
+#     enqueue time to happen first, so the sweep only repairs a miss).
+# Anything else is left alone. The sweep never enables or disables auto-merge
+# and never merges. It does not disarm, because fos's automerge treats an
+# auto_merge_disabled event as a person's decision.
+#
+# WHY THE APP TOKEN: an enqueue made with GITHUB_TOKEN starts no merge_group
+# run, so the queue entry would never get its checks.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: merge-queue-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fogproject,fos"
+
+      - name: Enqueue armed, clean, unqueued pull requests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          # repo:queue-base
+          TARGETS: "FOGProject/fogproject:dev-branch FOGProject/fos:master"
+          MIN_AGE_SECONDS: "300"
+        run: |
+          set -euo pipefail
+
+          query='
+          query($owner: String!, $name: String!, $base: String!) {
+            repository(owner: $owner, name: $name) {
+              pullRequests(states: OPEN, baseRefName: $base, first: 100) {
+                nodes {
+                  id
+                  number
+                  isDraft
+                  baseRefName
+                  isInMergeQueue
+                  mergeStateStatus
+                  autoMergeRequest { enabledAt }
+                  commits(last: 1) {
+                    nodes {
+                      commit {
+                        statusCheckRollup {
+                          state
+                          contexts(first: 100) {
+                            nodes {
+                              __typename
+                              ... on CheckRun { completedAt }
+                              ... on StatusContext { createdAt }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }'
+
+          now=$(date +%s)
+
+          for target in $TARGETS; do
+            repo="${target%%:*}"
+            base="${target##*:}"
+            owner="${repo%%/*}"
+            name="${repo##*/}"
+            echo "::group::$repo (base $base)"
+
+            rules=$(gh api "repos/$repo/rules/branches/$base" --jq '[.[].type] | join(",")')
+            echo "rules on $base: $rules"
+            if ! grep -q 'merge_queue' <<<"$rules"; then
+              echo "::notice::$repo $base has no merge_queue rule; skipping"
+              echo "::endgroup::"
+              continue
+            fi
+
+            # One row per open PR, with the newest check completion as epoch
+            # seconds (0 when the rollup has no timestamps).
+            rows=$(gh api graphql \
+              -F owner="$owner" -F name="$name" -F base="$base" \
+              -f query="$query" \
+              --jq '.data.repository.pullRequests.nodes[]
+                | (.commits.nodes[0].commit.statusCheckRollup) as $r
+                | {
+                    id, number, isDraft, baseRefName, isInMergeQueue,
+                    mergeStateStatus,
+                    armed: (.autoMergeRequest != null),
+                    rollup: ($r.state // "NONE"),
+                    last: ([$r.contexts.nodes[]? | (.completedAt // .createdAt // empty) | fromdateiso8601] | max // 0)
+                  }')
+
+            if [ -z "$rows" ]; then
+              echo "no open pull requests on $base"
+              echo "::endgroup::"
+              continue
+            fi
+
+            while IFS= read -r row; do
+              number=$(jq -r '.number' <<<"$row")
+              id=$(jq -r '.id' <<<"$row")
+              last=$(jq -r '.last' <<<"$row")
+              age=$(( now - last ))
+              echo "candidate $repo#$number: $(jq -c 'del(.id)' <<<"$row") age=${age}s"
+
+              ok=$(jq -r --argjson age "$age" --argjson min "$MIN_AGE_SECONDS" --arg base "$base" '
+                  .baseRefName == $base
+                  and (.isDraft | not)
+                  and .armed
+                  and (.isInMergeQueue | not)
+                  and .mergeStateStatus == "CLEAN"
+                  and .rollup == "SUCCESS"
+                  and .last > 0
+                  and $age > $min' <<<"$row")
+
+              if [ "$ok" != "true" ]; then
+                echo "  skip $repo#$number: a condition does not hold"
+                continue
+              fi
+
+              echo "  enqueue $repo#$number"
+              gh api graphql \
+                -F id="$id" \
+                -f query='mutation($id: ID!) { enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { id position state } } }'
+            done < <(jq -c '.' <<<"$rows")
+
+            echo "::endgroup::"
+          done
