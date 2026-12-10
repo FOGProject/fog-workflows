@@ -50,8 +50,10 @@ name: fogproject PR regeneration
 #   disagree about the same file, and both paths format the same tree.
 #
 #   update-language.sh is deterministic given a tree. Its own header documents
-#   why: --omit-header and --no-location (no POT-Creation-Date, no line
-#   numbers) and msgcat --no-wrap --sort-output (order- and
+#   why: --no-location (no line numbers), the POT-Creation-Date line deleted
+#   from the header (the header itself stays: it is where xgettext declares
+#   charset=UTF-8, fogproject#2681), a C-locale-sorted file list (stable
+#   translator-comment order), and msgcat --no-wrap --sort-output (order- and
 #   gettext-version-independent wrapping -- added after two gettext versions
 #   rewrote each other's wrapping forever). runs-on is pinned to the same
 #   ubuntu-24.04 image the sweep uses so the two produce byte-identical output
