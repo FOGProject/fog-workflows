@@ -7,6 +7,7 @@ on:
 jobs:
   fedora-43:
     uses: ./.github/workflows/reusable_distro_workflow.yml
+    secrets: inherit
     with:
       distro: "quay.io/fedora/fedora-minimal:43"
       package_man: "dnf"

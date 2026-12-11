@@ -7,6 +7,7 @@ on:
 jobs:
   ubuntu-26-04:
     uses: ./.github/workflows/reusable_distro_workflow.yml
+    secrets: inherit
     with:
       distro: "docker.io/library/ubuntu:26.04"
       package_man: "apt"

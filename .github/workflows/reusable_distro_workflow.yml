@@ -143,5 +143,37 @@ jobs:
       - name: Clone FOG
         run: distrobox enter --root $CONTAINER_NAME -- git clone -b ${{ inputs.branch }} https://github.com/FOGProject/fogproject.git
       
+      # The installer asks the GitHub API which FOS release it downloaded.
+      # Unauthenticated, that shares a 60-an-hour limit with every job on
+      # the runner's address (fogproject#2704). An App installation token
+      # raises it to 5000. The installer reads GITHUB_TOKEN. If the token
+      # cannot be minted (no key passed in), the install runs unauthenticated
+      # as before.
+      - uses: actions/create-github-app-token@v3
+        id: fos-token
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
       - name: Install FOG
-        run: distrobox enter --root $CONTAINER_NAME -- bash -c 'sudo ./fogproject/bin/installfog.sh -y'
+        # The check runs the same distrobox/sudo/stdin shape as the install.
+        env:
+          FOS_API_TOKEN: ${{ steps.fos-token.outputs.token }}
+        run: |
+          # distrobox forwards exported variables as --env NAME=value
+          # arguments to podman, which would put the token in a process's
+          # argument list. So it moves to an unexported shell variable and
+          # reaches the container on stdin. Inside, the read builtin takes it
+          # and the installer gets it as GITHUB_TOKEN.
+          tok="${FOS_API_TOKEN:-}"; unset FOS_API_TOKEN
+          if printf '%s\n' "$tok" | distrobox enter --root $CONTAINER_NAME -- \
+               sudo bash -c 'read -r t; [ -n "$t" ]'; then
+            echo "GitHub API token reaches the installer" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No GitHub API token reaches the installer; it runs unauthenticated" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '%s\n' "$tok" | distrobox enter --root $CONTAINER_NAME -- \
+            sudo bash -c 'read -r GITHUB_TOKEN; export GITHUB_TOKEN; exec ./fogproject/bin/installfog.sh -y </dev/null'
