@@ -234,13 +234,18 @@ jobs:
           set -euo pipefail
           . /opt/fog/.fogsettings
 
-          MYSQLDB="${mysqldbname:-fog}"
-          MYSQLUSER="${snmysqluser:-fogmaster}"
+          # dev-branch renamed the .fogsettings keys (DB_password for
+          # snmysqlpass, and so on); 1.6 releases still write the old names.
+          # Read the new name first, then the old one.
+          MYSQLDB="${DB_name:-${mysqldbname:-fog}}"
+          MYSQLUSER="${DB_user:-${snmysqluser:-fogmaster}}"
+          MYSQLHOST="${DB_host:-${snmysqlhost:-}}"
+          MYSQLPASS="${DB_password:-${snmysqlpass:-}}"
           HOSTOPT=""
-          if [ -n "${snmysqlhost:-}" ] && [ "${snmysqlhost}" != "localhost" ] && [ "${snmysqlhost}" != "127.0.0.1" ]; then
-            HOSTOPT="--host=${snmysqlhost}"
+          if [ -n "$MYSQLHOST" ] && [ "$MYSQLHOST" != "localhost" ] && [ "$MYSQLHOST" != "127.0.0.1" ]; then
+            HOSTOPT="--host=${MYSQLHOST}"
           fi
-          myq() { mysql $HOSTOPT -s -N --user="$MYSQLUSER" --password="${snmysqlpass}" "$MYSQLDB" -e "$1"; }
+          myq() { mysql $HOSTOPT -s -N --user="$MYSQLUSER" --password="${MYSQLPASS}" "$MYSQLDB" -e "$1"; }
 
           # 1.6 seeds this on, dev-branch seeds it off. Upsert so either works.
           myq "INSERT INTO globalSettings (settingKey,settingDesc,settingValue,settingCategory)
@@ -260,8 +265,8 @@ jobs:
 
           echo "FOGENV FOG_API_TOKEN_B64=$(b64 "$APITOKEN")"
           echo "FOGENV FOG_USER_TOKEN_B64=$(b64 "$USERTOKEN")"
-          echo "FOGENV FOG_WEBROOT=${webroot:-/fog/}"
-          echo "FOGENV FOG_HTTPPROTO=${httpproto:-https}"
+          echo "FOGENV FOG_WEBROOT=${WEB_root:-${webroot:-/fog/}}"
+          echo "FOGENV FOG_HTTPPROTO=${WEB_url_proto:-${httpproto:-https}}"
           SEEDEOF
           B64=$(printf %s "$SEED" | base64 -w0)
           OUT=$(distrobox enter --root "$CONTAINER_NAME" -- \
@@ -303,9 +308,10 @@ jobs:
           CODE=$(get "${AUTH[@]}" "${FOG_BASE_URL}host" | tail -1)
           [ "$CODE" = "200" ] && ok "host list 200 with tokens" || no "host list returned $CODE"
 
+          # dev-branch answers 401 (no credentials); 1.6 releases answer 403.
           CODE=$(get "${FOG_BASE_URL}host" | tail -1)
-          [ "$CODE" = "403" ] && ok "host list refused without tokens" \
-            || no "host list without tokens returned $CODE, expected 403"
+          { [ "$CODE" = "401" ] || [ "$CODE" = "403" ]; } && ok "host list refused without tokens ($CODE)" \
+            || no "host list without tokens returned $CODE, expected 401 or 403"
 
           echo "=== openapi document ==="
           # These endpoints only exist on refs that carry the generator. On
@@ -315,8 +321,11 @@ jobs:
           # failure when the caller said to expect them.
           soft(){ if [ "$EXPECT_OPENAPI" = "true" ]; then no "$1"; else echo "  ----  $1 (not required for this ref)"; fi; }
           GOT_DOC=0
+          # The document is sent with the tokens. Newer servers require a
+          # login for it; older ones answer the same request, since a public
+          # route ignores the headers.
           for PATHPART in system/openapi swagger.json; do
-            RESP=$(get "${FOG_BASE_URL}${PATHPART}")
+            RESP=$(get "${AUTH[@]}" "${FOG_BASE_URL}${PATHPART}")
             CODE=$(echo "$RESP" | tail -1)
             DOC=$(echo "$RESP" | sed '$d')
             if [ "$CODE" != "200" ]; then
@@ -345,8 +354,8 @@ jobs:
           # Only meaningful when both actually returned a document. Comparing
           # two identical 403 bodies passed, which is worse than not checking.
           if [ "$GOT_DOC" -eq 2 ]; then
-            A=$(get "${FOG_BASE_URL}system/openapi" | sed '$d' | jq -S . 2>/dev/null | md5sum)
-            B=$(get "${FOG_BASE_URL}swagger.json"   | sed '$d' | jq -S . 2>/dev/null | md5sum)
+            A=$(get "${AUTH[@]}" "${FOG_BASE_URL}system/openapi" | sed '$d' | jq -S . 2>/dev/null | md5sum)
+            B=$(get "${AUTH[@]}" "${FOG_BASE_URL}swagger.json"   | sed '$d' | jq -S . 2>/dev/null | md5sum)
             [ "$A" = "$B" ] && ok "both paths serve the same document"               || no "system/openapi and swagger.json differ"
           fi
 
@@ -360,7 +369,7 @@ jobs:
           EXPANDMAX=$(echo "$INFO" | jq -r '.paging.expandMaxItems // empty')
           if [ -n "$MAXROWS" ]; then
             ok "system/info publishes maxRows=$MAXROWS expandMaxItems=$EXPANDMAX"
-            SPECMAX=$(get "${FOG_BASE_URL}system/openapi" | sed '$d' \
+            SPECMAX=$(get "${AUTH[@]}" "${FOG_BASE_URL}system/openapi" | sed '$d' \
               | jq -r '["x-fog-paging"] as $k | getpath($k).maxRows // empty' 2>/dev/null)
             [ "$SPECMAX" = "$MAXROWS" ] && ok "the document agrees with system/info" \
               || no "document says maxRows=$SPECMAX, system/info says $MAXROWS"
@@ -378,7 +387,13 @@ jobs:
         # self-signed CA has to be trusted for real rather than bypassed.
         if: ${{ env.FOGAPI_REF != '' }}
         run: |
+          # dev-branch keeps the CA in its PKI directory and records the path
+          # as PKI_root_ca_cert in .fogsettings; 1.6 releases use the snapins
+          # paths below. Try the recorded path first.
+          RECORDED=$(distrobox enter --root "$CONTAINER_NAME" -- \
+            sudo bash -c '. /opt/fog/.fogsettings >/dev/null 2>&1; printf %s "${PKI_root_ca_cert:-}"' || true)
           for CANDIDATE in \
+            ${RECORDED:+"$RECORDED"} \
             /opt/fog/snapins/ssl/CA/.fogCA.pem \
             /opt/fog/snapins/CA/.fogCA.pem ; do
             if distrobox enter --root "$CONTAINER_NAME" -- sudo test -f "$CANDIDATE"; then
@@ -501,7 +516,8 @@ jobs:
             sudo bash -c 'cat /opt/fog/.fogsettings 2>/dev/null' \
             | grep -v -i 'pass' > logs/fogsettings-redacted.txt || true
           # Keep the generated document itself; it is the artifact worth reading.
-          curl -sk --max-time 30 "${FOG_BASE_URL}system/openapi" \
+          curl -sk --max-time 30 -H "fog-api-token: ${FOG_API_TOKEN_B64}" \
+            -H "fog-user-token: ${FOG_USER_TOKEN_B64}" "${FOG_BASE_URL}system/openapi" \
             | jq . > logs/openapi.json 2>/dev/null || true
           find logs -type f -size -1c -delete || true
           ls -la logs/ || true
