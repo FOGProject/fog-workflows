@@ -81,6 +81,12 @@ jobs:
             exit 1
           fi
 
+      - name: Install the zstd library and tool
+        # tests/checks/fogzchunk.sh compiles FOS's fogzchunk.c against libzstd
+        # and checks its output with the zstd CLI (FOGProject/fogproject#2331
+        # phase B). That check fails, not skips, when either is missing.
+        run: sudo apt-get install -y -qq libzstd-dev zstd
+
       - name: Confirm the checkout actually carries the suite
         # Fail loudly rather than green-ly, the same closure fogproject-tests.yml
         # carries. `run:` steps default to `bash -e {0}` with NO pipefail, so a
