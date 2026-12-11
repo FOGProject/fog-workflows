@@ -387,7 +387,13 @@ jobs:
         # self-signed CA has to be trusted for real rather than bypassed.
         if: ${{ env.FOGAPI_REF != '' }}
         run: |
+          # dev-branch keeps the CA in its PKI directory and records the path
+          # as PKI_root_ca_cert in .fogsettings; 1.6 releases use the snapins
+          # paths below. Try the recorded path first.
+          RECORDED=$(distrobox enter --root "$CONTAINER_NAME" -- \
+            sudo bash -c '. /opt/fog/.fogsettings >/dev/null 2>&1; printf %s "${PKI_root_ca_cert:-}"' || true)
           for CANDIDATE in \
+            ${RECORDED:+"$RECORDED"} \
             /opt/fog/snapins/ssl/CA/.fogCA.pem \
             /opt/fog/snapins/CA/.fogCA.pem ; do
             if distrobox enter --root "$CONTAINER_NAME" -- sudo test -f "$CANDIDATE"; then
