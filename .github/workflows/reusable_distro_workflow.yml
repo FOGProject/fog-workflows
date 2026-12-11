@@ -144,4 +144,13 @@ jobs:
         run: distrobox enter --root $CONTAINER_NAME -- git clone -b ${{ inputs.branch }} https://github.com/FOGProject/fogproject.git
       
       - name: Install FOG
-        run: distrobox enter --root $CONTAINER_NAME -- bash -c 'sudo ./fogproject/bin/installfog.sh -y'
+        # The installer asks the GitHub API which FOS release it downloaded.
+        # Unauthenticated, that shares a 60-an-hour limit with every job on
+        # the runner's address (fogproject#2704). A token raises it to 5000.
+        # sudo drops the environment, so the variable is kept by name.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          distrobox enter --root $CONTAINER_NAME -- sudo --preserve-env=GITHUB_TOKEN bash -c \
+            '[ -n "${GITHUB_TOKEN:-}" ] && echo "GITHUB_TOKEN reaches the installer" || echo "GITHUB_TOKEN does not reach the installer"'
+          distrobox enter --root $CONTAINER_NAME -- bash -c 'sudo --preserve-env=GITHUB_TOKEN ./fogproject/bin/installfog.sh -y'
