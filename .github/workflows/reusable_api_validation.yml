@@ -234,13 +234,18 @@ jobs:
           set -euo pipefail
           . /opt/fog/.fogsettings
 
-          MYSQLDB="${mysqldbname:-fog}"
-          MYSQLUSER="${snmysqluser:-fogmaster}"
+          # dev-branch renamed the .fogsettings keys (DB_password for
+          # snmysqlpass, and so on); 1.6 releases still write the old names.
+          # Read the new name first, then the old one.
+          MYSQLDB="${DB_name:-${mysqldbname:-fog}}"
+          MYSQLUSER="${DB_user:-${snmysqluser:-fogmaster}}"
+          MYSQLHOST="${DB_host:-${snmysqlhost:-}}"
+          MYSQLPASS="${DB_password:-${snmysqlpass:-}}"
           HOSTOPT=""
-          if [ -n "${snmysqlhost:-}" ] && [ "${snmysqlhost}" != "localhost" ] && [ "${snmysqlhost}" != "127.0.0.1" ]; then
-            HOSTOPT="--host=${snmysqlhost}"
+          if [ -n "$MYSQLHOST" ] && [ "$MYSQLHOST" != "localhost" ] && [ "$MYSQLHOST" != "127.0.0.1" ]; then
+            HOSTOPT="--host=${MYSQLHOST}"
           fi
-          myq() { mysql $HOSTOPT -s -N --user="$MYSQLUSER" --password="${snmysqlpass}" "$MYSQLDB" -e "$1"; }
+          myq() { mysql $HOSTOPT -s -N --user="$MYSQLUSER" --password="${MYSQLPASS}" "$MYSQLDB" -e "$1"; }
 
           # 1.6 seeds this on, dev-branch seeds it off. Upsert so either works.
           myq "INSERT INTO globalSettings (settingKey,settingDesc,settingValue,settingCategory)
@@ -260,8 +265,8 @@ jobs:
 
           echo "FOGENV FOG_API_TOKEN_B64=$(b64 "$APITOKEN")"
           echo "FOGENV FOG_USER_TOKEN_B64=$(b64 "$USERTOKEN")"
-          echo "FOGENV FOG_WEBROOT=${webroot:-/fog/}"
-          echo "FOGENV FOG_HTTPPROTO=${httpproto:-https}"
+          echo "FOGENV FOG_WEBROOT=${WEB_root:-${webroot:-/fog/}}"
+          echo "FOGENV FOG_HTTPPROTO=${WEB_url_proto:-${httpproto:-https}}"
           SEEDEOF
           B64=$(printf %s "$SEED" | base64 -w0)
           OUT=$(distrobox enter --root "$CONTAINER_NAME" -- \
