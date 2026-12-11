@@ -48,6 +48,7 @@ jobs:
   install:
     name: install ${{ inputs.branch }} on AlmaLinux 10
     uses: ./.github/workflows/reusable_distro_workflow.yml
+    secrets: inherit
     with:
       distro: "docker.io/library/almalinux:10"
       package_man: "dnf"
