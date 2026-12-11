@@ -315,8 +315,11 @@ jobs:
           # failure when the caller said to expect them.
           soft(){ if [ "$EXPECT_OPENAPI" = "true" ]; then no "$1"; else echo "  ----  $1 (not required for this ref)"; fi; }
           GOT_DOC=0
+          # The document is sent with the tokens. Newer servers require a
+          # login for it; older ones answer the same request, since a public
+          # route ignores the headers.
           for PATHPART in system/openapi swagger.json; do
-            RESP=$(get "${FOG_BASE_URL}${PATHPART}")
+            RESP=$(get "${AUTH[@]}" "${FOG_BASE_URL}${PATHPART}")
             CODE=$(echo "$RESP" | tail -1)
             DOC=$(echo "$RESP" | sed '$d')
             if [ "$CODE" != "200" ]; then
@@ -345,8 +348,8 @@ jobs:
           # Only meaningful when both actually returned a document. Comparing
           # two identical 403 bodies passed, which is worse than not checking.
           if [ "$GOT_DOC" -eq 2 ]; then
-            A=$(get "${FOG_BASE_URL}system/openapi" | sed '$d' | jq -S . 2>/dev/null | md5sum)
-            B=$(get "${FOG_BASE_URL}swagger.json"   | sed '$d' | jq -S . 2>/dev/null | md5sum)
+            A=$(get "${AUTH[@]}" "${FOG_BASE_URL}system/openapi" | sed '$d' | jq -S . 2>/dev/null | md5sum)
+            B=$(get "${AUTH[@]}" "${FOG_BASE_URL}swagger.json"   | sed '$d' | jq -S . 2>/dev/null | md5sum)
             [ "$A" = "$B" ] && ok "both paths serve the same document"               || no "system/openapi and swagger.json differ"
           fi
 
@@ -360,7 +363,7 @@ jobs:
           EXPANDMAX=$(echo "$INFO" | jq -r '.paging.expandMaxItems // empty')
           if [ -n "$MAXROWS" ]; then
             ok "system/info publishes maxRows=$MAXROWS expandMaxItems=$EXPANDMAX"
-            SPECMAX=$(get "${FOG_BASE_URL}system/openapi" | sed '$d' \
+            SPECMAX=$(get "${AUTH[@]}" "${FOG_BASE_URL}system/openapi" | sed '$d' \
               | jq -r '["x-fog-paging"] as $k | getpath($k).maxRows // empty' 2>/dev/null)
             [ "$SPECMAX" = "$MAXROWS" ] && ok "the document agrees with system/info" \
               || no "document says maxRows=$SPECMAX, system/info says $MAXROWS"
@@ -501,7 +504,8 @@ jobs:
             sudo bash -c 'cat /opt/fog/.fogsettings 2>/dev/null' \
             | grep -v -i 'pass' > logs/fogsettings-redacted.txt || true
           # Keep the generated document itself; it is the artifact worth reading.
-          curl -sk --max-time 30 "${FOG_BASE_URL}system/openapi" \
+          curl -sk --max-time 30 -H "fog-api-token: ${FOG_API_TOKEN_B64}" \
+            -H "fog-user-token: ${FOG_USER_TOKEN_B64}" "${FOG_BASE_URL}system/openapi" \
             | jq . > logs/openapi.json 2>/dev/null || true
           find logs -type f -size -1c -delete || true
           ls -la logs/ || true
