@@ -129,7 +129,9 @@ jobs:
           echo "FOG_DISTRO=${{ inputs.distro || 'docker.io/library/ubuntu:24.04' }}" >> $GITHUB_ENV
           echo "FOG_PKGMAN=${{ inputs.package_man || 'apt' }}" >> $GITHUB_ENV
           echo "FOGAPI_REPO=${{ inputs.fogapi_repo || 'darksidemilk/FogApi' }}" >> $GITHUB_ENV
-          echo "FOGAPI_REF=${{ inputs.fogapi_ref || 'fix/fog16-paging-truncation' }}" >> $GITHUB_ENV
+          # FogApi's integration branch. The old default, fix/fog16-paging-truncation,
+          # merged into dev in Aug 2026 and stopped moving, so fixes never reached it.
+          echo "FOGAPI_REF=${{ inputs.fogapi_ref || 'dev' }}" >> $GITHUB_ENV
           echo "EXPECT_OPENAPI=${{ inputs.expect_openapi || 'true' }}" >> $GITHUB_ENV
 
       - name: Ensure crun is new enough for distrobox
