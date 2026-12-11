@@ -308,9 +308,10 @@ jobs:
           CODE=$(get "${AUTH[@]}" "${FOG_BASE_URL}host" | tail -1)
           [ "$CODE" = "200" ] && ok "host list 200 with tokens" || no "host list returned $CODE"
 
+          # dev-branch answers 401 (no credentials); 1.6 releases answer 403.
           CODE=$(get "${FOG_BASE_URL}host" | tail -1)
-          [ "$CODE" = "403" ] && ok "host list refused without tokens" \
-            || no "host list without tokens returned $CODE, expected 403"
+          { [ "$CODE" = "401" ] || [ "$CODE" = "403" ]; } && ok "host list refused without tokens ($CODE)" \
+            || no "host list without tokens returned $CODE, expected 401 or 403"
 
           echo "=== openapi document ==="
           # These endpoints only exist on refs that carry the generator. On
