@@ -23,6 +23,7 @@ on:
 jobs:
   almalinux-9:
     uses: ./.github/workflows/reusable_distro_workflow.yml
+    secrets: inherit
     with:
       distro: "docker.io/library/almalinux:9"
       package_man: "dnf"

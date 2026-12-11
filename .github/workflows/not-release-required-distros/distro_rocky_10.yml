@@ -7,6 +7,7 @@ on:
 jobs:
   rocky-10:
     uses: ./.github/workflows/reusable_distro_workflow.yml
+    secrets: inherit
     with:
       distro: "quay.io/rockylinux/rockylinux:10-minimal"
       package_man: "dnf"
