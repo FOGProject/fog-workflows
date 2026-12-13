@@ -163,6 +163,21 @@ jobs:
           npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/jsdom" jsdom@31.2.0
           echo "FOG_JSDOM_PATH=$RUNNER_TEMP/jsdom/node_modules" >> "$GITHUB_ENV"
 
+      # The API contract tests (tests/openapi-contract-*.test.php) need
+      # opis/json-schema from the ROOT composer.json require-dev. Root vendor/
+      # is gitignored, so it has to be installed here. Those tests FAIL, not
+      # skip, when CI=true and the library is missing, so a branch that has the
+      # tests but no install step goes red. A branch without a root
+      # composer.json require-dev has nothing to install and is left alone.
+      - name: Install the root dev dependencies
+        shell: bash
+        run: |
+          if [ -f composer.json ] && grep -q '"require-dev"' composer.json; then
+            composer install --no-interaction --no-progress --prefer-dist
+          else
+            echo "No root composer.json require-dev on this branch. Nothing to install."
+          fi
+
       - name: Confirm the checkout actually carries the suite
         # Fail loudly rather than green-ly. `run:` steps default to
         # `bash -e {0}` with NO pipefail, so `sh tests/run-all.sh | tee ...`
@@ -452,6 +467,22 @@ jobs:
           php-version: '7.4'
           extensions: pdo_mysql, gettext, openssl, json
           coverage: none
+
+      # The DB-backed contract tests need opis/json-schema from the ROOT
+      # composer.json require-dev, the same as the `suite` job. Only the leg
+      # that runs the DB-backed tests needs it. A branch with no root
+      # require-dev has nothing to install and is left alone.
+      - name: Install the root dev dependencies
+        if: >-
+          steps.schema_test.outputs.present == 'true'
+          && matrix.server == 'mariadb:11.8'
+        shell: bash
+        run: |
+          if [ -f composer.json ] && grep -q '"require-dev"' composer.json; then
+            composer install --no-interaction --no-progress --prefer-dist
+          else
+            echo "No root composer.json require-dev on this branch. Nothing to install."
+          fi
 
       - name: Wait for the server
         if: steps.schema_test.outputs.present == 'true'
