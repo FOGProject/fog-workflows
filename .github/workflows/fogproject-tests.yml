@@ -139,6 +139,30 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq efitools
 
+      - name: Does this branch have the edit conflict DOM test?
+        id: dom_test
+        # tests/edit-conflict-input.test.sh runs the real conflict-dialog
+        # input lookup from fog.common.js against jsdom (fogproject#2748). It
+        # SKIPs locally without jsdom but FAILS when CI is set, because
+        # run-all.sh counts a skip as a pass -- the same reason efitools is
+        # installed above. Decided from the tree, so older branches are
+        # untouched.
+        run: |
+          if [ -f tests/edit-conflict-input.test.sh ]; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install jsdom
+        if: steps.dom_test.outputs.present == 'true'
+        # Outside the checkout, so nothing lands in the tree the suite scans.
+        # Pinned so a jsdom release cannot change a required check by itself.
+        # --ignore-scripts: no install hooks run.
+        run: |
+          npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/jsdom" jsdom@31.2.0
+          echo "FOG_JSDOM_PATH=$RUNNER_TEMP/jsdom/node_modules" >> "$GITHUB_ENV"
+
       - name: Confirm the checkout actually carries the suite
         # Fail loudly rather than green-ly. `run:` steps default to
         # `bash -e {0}` with NO pipefail, so `sh tests/run-all.sh | tee ...`
