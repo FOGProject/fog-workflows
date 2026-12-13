@@ -484,6 +484,23 @@ jobs:
             echo "No root composer.json require-dev on this branch. Nothing to install."
           fi
 
+      # The API contract walk runs every write operation inside
+      # `unshare -rn` (no network), so a create cannot reach the outside.
+      # Ubuntu 24.04 runners block unprivileged user namespaces through
+      # AppArmor; without this the walk has no isolation and the test
+      # fails closed under CI. The sysctl is absent on older images.
+      - name: Allow unprivileged user namespaces
+        if: >-
+          steps.schema_test.outputs.present == 'true'
+          && matrix.server == 'mariadb:11.8'
+        shell: bash
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$f" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare -rn true && echo "unshare -rn works"
+
       - name: Wait for the server
         if: steps.schema_test.outputs.present == 'true'
         # The service health check gates the job STARTING, not the server being
