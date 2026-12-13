@@ -588,10 +588,29 @@ jobs:
           found=0
           fail=0
           : > "$RUNNER_TEMP/dbtests.txt"
+          # The API contract walks each create and drop their own database
+          # (fog_contract_<pid>), so they cannot collide with each other or
+          # with the chain below. They take about 11 minutes each, so they run
+          # in the background, beside the chain, instead of inside it.
+          walks=$(ls tests/openapi-contract-*.test.php 2>/dev/null | xargs -r grep -l FOG_TEST_DSN | tr '\n' ' ')
+          pids=''
+          for t in $walks; do
+            found=$((found + 1))
+            n=$(basename "$t")
+            php "$t" > "$RUNNER_TEMP/$n.out" 2>&1 &
+            pids="$pids $!:$t"
+          done
           for t in $(grep -l FOG_TEST_DSN tests/*.test.php | grep -v schema-executes); do
+            case " $walks " in *" $t "*) continue ;; esac
             found=$((found + 1))
             echo "== $t" | tee -a "$RUNNER_TEMP/dbtests.txt"
             php "$t" 2>&1 | tee -a "$RUNNER_TEMP/dbtests.txt" || fail=1
+          done
+          for p in $pids; do
+            t=${p#*:}
+            wait "${p%%:*}" || fail=1
+            echo "== $t" | tee -a "$RUNNER_TEMP/dbtests.txt"
+            tee -a "$RUNNER_TEMP/dbtests.txt" < "$RUNNER_TEMP/$(basename "$t").out"
           done
           if [ "$found" -eq 0 ]; then
             echo "::error::No test names FOG_TEST_DSN. This step is checking nothing."
