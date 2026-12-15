@@ -436,7 +436,16 @@ jobs:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
         ports:
           - 3306:3306
+        # --tmpfs puts the datadir in RAM, so a commit's fsync costs nothing.
+        # MySQL fsyncs twice per commit, because it turns the binary log on
+        # by default and MariaDB does not. Measured on the serial chain
+        # (2026-12-15): mysql:8.0.13 went from 13:02 to 10:08, and the
+        # MariaDB legs did not change. Most of the chain's time is per-test
+        # CPU, which the parallel run below addresses. Durability is
+        # irrelevant to a throwaway CI server. All five images boot on tmpfs (checked
+        # 2026-12-15, mariadb:11.8 included, which defaults to O_DIRECT).
         options: >-
+          --tmpfs /var/lib/mysql
           --health-cmd="mariadb-admin ping -h 127.0.0.1 || mysqladmin ping -h 127.0.0.1"
           --health-interval=10s
           --health-timeout=5s
@@ -600,6 +609,31 @@ jobs:
           # be a parse error rather than a failed connection.
           php -r '$p = new PDO("mysql:host=127.0.0.1;port=3306", "root", "");
                   $p->exec("CREATE DATABASE IF NOT EXISTS `fogcitests`");'
+          # PARALLEL when the branch's runner supports it. Since fogproject
+          # #2532 every DB test names its own database per run, and a guard
+          # test enforces that. A run-all.sh that knows FOG_TEST_SERIAL takes
+          # test paths as arguments, runs them $(nproc) at a time, and keeps
+          # the marked race tests in one serial chain. The walks go first
+          # because they are the slowest, so they start at once.
+          #
+          # An older branch (stable before that change, frozen working-1.6)
+          # has neither, so it falls through to the serial loop below
+          # unchanged.
+          if grep -q FOG_TEST_SERIAL tests/run-all.sh 2>/dev/null; then
+            # `|| true`: the step runs under `bash -eo pipefail`, and an empty
+            # match (no walks, no other tests) is a non-zero grep, not a fault.
+            # The empty check below is what reports it.
+            walks=$(ls tests/openapi-contract-*.test.php 2>/dev/null | xargs -r grep -l FOG_TEST_DSN || true)
+            rest=$(grep -l FOG_TEST_DSN tests/*.test.php | grep -v schema-executes | grep -vxF "$walks" || true)
+            if [ -z "$walks$rest" ]; then
+              echo "::error::No test names FOG_TEST_DSN. This step is checking nothing."
+              exit 1
+            fi
+            # Unquoted on purpose: one argument per path. Test paths carry no
+            # spaces.
+            sh tests/run-all.sh $walks $rest 2>&1 | tee "$RUNNER_TEMP/dbtests.txt"
+            exit "${PIPESTATUS[0]}"
+          fi
           found=0
           fail=0
           : > "$RUNNER_TEMP/dbtests.txt"
