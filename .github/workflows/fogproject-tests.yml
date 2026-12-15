@@ -379,8 +379,14 @@ jobs:
           # The realistic floor, and the exact version in the GH-1147 report
           # (10.5.29 on Rocky 9). Also the first time anyone has actually RUN
           # the CHARSET=utf8mb3 probe GH-1152 flags as unverified inference.
+          # The image is PINNED to that patch release, because this leg is the
+          # supported floor and a floating 10.5 tag moves under it. `server`
+          # stays `mariadb:10.5`: it names a required check context, and a
+          # rename would leave every open pull request waiting on a check that
+          # never reports.
           - server: mariadb:10.5
-            image: mariadb:10.5
+            image: mariadb:10.5.29
+            dbtests: true
           # The far side of the collation boundary. This leg was pinned at
           # 11.4 on the strength of fogproject GH-1152's opening claim that
           # "MariaDB >= 11.4" resolves a bare CHARSET=utf8 to
@@ -397,10 +403,18 @@ jobs:
           # scripts/background_scripts/probe_schema_collation_matrix.sh.)
           - server: mariadb:11.8
             image: mariadb:11.8
+            dbtests: true
           # MySQL has never had the UCA-14.0.0 collations at all, so it catches
           # the same class of failure from the other vendor.
           - server: mysql:8.0
             image: mysql:8.0
+          # The MySQL floor. 8.0.13 is the first MySQL that takes an expression
+          # as a column DEFAULT, so it is the oldest MySQL the schema can
+          # install on. It runs the DB-backed tests as well as the schema.
+          # Not yet in the dev-branch ruleset's required contexts.
+          - server: mysql:8.0.13
+            image: mysql:8.0.13
+            dbtests: true
           # ADVISORY. Ubuntu 26.10 ships MySQL 9, and that is where FOG first
           # broke on MySQL (fogproject #2115, #2121). The floating tag follows
           # each new 9.x release, so a red leg here can be MySQL's change, not
@@ -475,7 +489,7 @@ jobs:
       - name: Install the root dev dependencies
         if: >-
           steps.schema_test.outputs.present == 'true'
-          && matrix.server == 'mariadb:11.8'
+          && matrix.dbtests
         shell: bash
         run: |
           if [ -f composer.json ] && grep -q '"require-dev"' composer.json; then
@@ -492,7 +506,7 @@ jobs:
       - name: Allow unprivileged user namespaces
         if: >-
           steps.schema_test.outputs.present == 'true'
-          && matrix.server == 'mariadb:11.8'
+          && matrix.dbtests
         shell: bash
         run: |
           f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
@@ -554,10 +568,11 @@ jobs:
       # NOT `continue-on-error`. A gate nobody can fail is the thing this step
       # exists to stop.
       #
-      # ONE LEG. These tests assert on join semantics and TEMPORARY table
-      # behavior, not on collation, so running them three times says the same
-      # thing three times. 11.8 is the leg that is not a duplicate of another
-      # (see the matrix comments above), which makes it the reference.
+      # THREE LEGS, chosen by `dbtests` in the matrix: the MariaDB floor
+      # (10.5.29), the far side of the collation boundary (11.8) and the MySQL
+      # floor (8.0.13). These tests assert on join semantics, TEMPORARY tables
+      # and defaults, and a floor server is where an older server's gaps show.
+      # The legs run in parallel, so the extra legs add no wall time.
       #
       # DISCOVERED, not listed. Any test naming FOG_TEST_DSN has a database
       # half by construction, so a new one is picked up without editing this
@@ -567,7 +582,7 @@ jobs:
       - name: Run the DB-backed tests
         if: >-
           steps.schema_test.outputs.present == 'true'
-          && matrix.server == 'mariadb:11.8'
+          && matrix.dbtests
         env:
           # A dbname, unlike the schema step's DSN: these tests create
           # TEMPORARY tables, and a connection with no default database
