@@ -425,36 +425,6 @@ jobs:
           - server: mysql:9
             image: mysql:9
 
-    services:
-      db:
-        # Pulled through Google's public Docker Hub mirror, not docker.io.
-        # Hosted runners pull Docker Hub anonymously and share its pull
-        # limit, so a busy day fails every DB leg with "429 Too Many
-        # Requests" before a test runs (fogproject#3001, 2026-12-16).
-        # mirror.gcr.io serves the same library/ images without a sign-in.
-        image: mirror.gcr.io/library/${{ matrix.image }}
-        env:
-          # Both spellings deliberately: the mariadb images read MARIADB_*, and
-          # mysql:8.0 reads MYSQL_*. Setting both lets one services block cover
-          # both vendors instead of needing a matrix of env blocks as well.
-          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
-          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
-        ports:
-          - 3306:3306
-        # --tmpfs puts the datadir in RAM, so a commit's fsync costs nothing.
-        # MySQL fsyncs twice per commit, because it turns the binary log on
-        # by default and MariaDB does not. Measured on the serial chain
-        # (2026-12-15): mysql:8.0.13 went from 13:02 to 10:08, and the
-        # MariaDB legs did not change. Most of the chain's time is per-test
-        # CPU, which the parallel run below addresses. Durability is
-        # irrelevant to a throwaway CI server. All five images boot on tmpfs (checked
-        # 2026-12-15, mariadb:11.8 included, which defaults to O_DIRECT).
-        options: >-
-          --tmpfs /var/lib/mysql
-          --health-cmd="mariadb-admin ping -h 127.0.0.1 || mysqladmin ping -h 127.0.0.1"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=12
 
     steps:
       - name: Check out the pull request
@@ -483,6 +453,31 @@ jobs:
               echo 'is nothing to execute. Skipped.'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # The database runs from `docker run`, not a `services:` container,
+      # because a service cannot take server flags and --skip-log-bin has to
+      # be one: log_bin is read-only once the server runs. MySQL turns the
+      # binary log on by default (MariaDB does not), so every statement of
+      # the DB-backed tests also wrote a binlog nobody reads.
+      # - Image: Google's public Docker Hub mirror, not docker.io. Hosted
+      #   runners pull Docker Hub anonymously and share its pull limit, so a
+      #   busy day failed every DB leg with "429 Too Many Requests" before a
+      #   test ran (fogproject#3001, 2026-12-16).
+      # - Both env spellings deliberately: the mariadb images read MARIADB_*,
+      #   mysql reads MYSQL_*.
+      # - --tmpfs puts the datadir in RAM, so a commit's fsync costs nothing.
+      #   Measured on the serial chain (2026-12-15): mysql:8.0.13 went from
+      #   13:02 to 10:08; the MariaDB legs did not change. All five images
+      #   boot on tmpfs (mariadb:11.8 included, which defaults to O_DIRECT).
+      # Started before PHP setup so the server boots while PHP installs.
+      # "Wait for the server" below is still the readiness gate.
+      - name: Start the database
+        if: steps.schema_test.outputs.present == 'true'
+        run: |
+          docker run -d --name db -p 3306:3306 --tmpfs /var/lib/mysql \
+            -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes \
+            -e MYSQL_ALLOW_EMPTY_PASSWORD=yes \
+            "mirror.gcr.io/library/${{ matrix.image }}" --skip-log-bin
 
       - name: Set up PHP 7.4
         if: steps.schema_test.outputs.present == 'true'
@@ -535,19 +530,23 @@ jobs:
 
       - name: Wait for the server
         if: steps.schema_test.outputs.present == 'true'
-        # The service health check gates the job STARTING, not the server being
-        # ready on the mapped port, and mysql:8.0 in particular keeps
-        # initialising after it first answers ping. Connecting the way the test
-        # will is the only check that means anything here.
+        # The only readiness gate: nothing waits for the container to boot
+        # before this step, and mysql:8.0 in particular keeps initialising
+        # after it first answers ping. Connecting the way the test will is
+        # the only check that means anything here. The log_bin line shows
+        # the --skip-log-bin above took effect.
         run: |
-          for i in $(seq 1 30); do
+          for i in $(seq 1 90); do
             if php -r 'new PDO("mysql:host=127.0.0.1;port=3306", "root", "");' 2>/dev/null; then
               echo "server accepting connections after ${i}s"
+              php -r '$p = new PDO("mysql:host=127.0.0.1;port=3306", "root", "");
+                echo "log_bin=", $p->query("SELECT @@log_bin")->fetchColumn(), "\n";'
               exit 0
             fi
             sleep 1
           done
-          echo "::error::database service never accepted a connection"
+          echo "::error::database server never accepted a connection"
+          docker logs db 2>&1 | tail -n 40
           exit 1
 
       - name: Execute the schema
