@@ -473,11 +473,23 @@ jobs:
       # "Wait for the server" below is still the readiness gate.
       - name: Start the database
         if: steps.schema_test.outputs.present == 'true'
+        # The mirror throttles CI runners with 429 at times too (fogproject
+        # #3000, 2026-12-16), so the pull tries the mirror, then Docker Hub,
+        # in three attempts that back off.
         run: |
+          img=
+          for wait in 0 20 60; do
+            sleep "$wait"
+            for src in "mirror.gcr.io/library/${{ matrix.image }}" "docker.io/library/${{ matrix.image }}"; do
+              if docker pull -q "$src"; then img=$src; break 2; fi
+              echo "pull of $src failed; trying the next source"
+            done
+          done
+          [ -n "$img" ] || { echo "::error::could not pull ${{ matrix.image }} from either source"; exit 1; }
           docker run -d --name db -p 3306:3306 --tmpfs /var/lib/mysql \
             -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes \
             -e MYSQL_ALLOW_EMPTY_PASSWORD=yes \
-            "mirror.gcr.io/library/${{ matrix.image }}" --skip-log-bin
+            "$img" --skip-log-bin
 
       - name: Set up PHP 7.4
         if: steps.schema_test.outputs.present == 'true'
