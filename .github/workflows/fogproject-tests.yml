@@ -427,7 +427,12 @@ jobs:
 
     services:
       db:
-        image: ${{ matrix.image }}
+        # Pulled through Google's public Docker Hub mirror, not docker.io.
+        # Hosted runners pull Docker Hub anonymously and share its pull
+        # limit, so a busy day fails every DB leg with "429 Too Many
+        # Requests" before a test runs (fogproject#3001, 2026-12-16).
+        # mirror.gcr.io serves the same library/ images without a sign-in.
+        image: mirror.gcr.io/library/${{ matrix.image }}
         env:
           # Both spellings deliberately: the mariadb images read MARIADB_*, and
           # mysql:8.0 reads MYSQL_*. Setting both lets one services block cover
@@ -718,7 +723,8 @@ jobs:
 
     services:
       db:
-        image: mariadb:11.8
+        # Docker Hub mirror: see the schema job's services block.
+        image: mirror.gcr.io/library/mariadb:11.8
         env:
           MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
         ports:
@@ -851,7 +857,8 @@ jobs:
 
     services:
       db:
-        image: mariadb:11.8
+        # Docker Hub mirror: see the schema job's services block.
+        image: mirror.gcr.io/library/mariadb:11.8
         env:
           MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
         ports:
