@@ -35,7 +35,7 @@ name: Update Language Files, Fix PSR2, and Sync FOG Version
 #
 # WHY THESE THREE ARE ONE WORKFLOW
 #
-# FOG_VERSION on dev-branch/working-1.6/feature-*/rc-* branches is derived
+# FOG_VERSION on dev-branch/working-*/feature-*/rc-* branches is derived
 # from commit count since master (see .githooks/lib/fog-version.sh). A
 # translation or PSR2 fixup commit changes that count, so the version
 # check has to see it before computing a version, not race it. This used
@@ -186,6 +186,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       branches: ${{ steps.list.outputs.branches }}
+      # The newest working-* branch: the Beta line, the one whose version the
+      # README's Beta badge shows (badges/beta.json).
+      newest_working: ${{ steps.list.outputs.newest_working }}
     steps:
       - uses: actions/create-github-app-token@v3
         id: app-token
@@ -202,14 +205,19 @@ jobs:
           SINGLE_BRANCH: ${{ inputs.branch }}
         run: |
           set -e
+          all=$(gh api repos/FOGProject/fogproject/branches --paginate --jq '.[].name')
+          # Every working-X.Y branch, not one named release: this list named
+          # working-1.6 until that branch was deleted, so working-1.8 got no
+          # sweep and no badge.
+          newest_working=$(printf '%s\n' "$all" | grep -E '^working-[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
           if [ -n "$SINGLE_BRANCH" ]; then
             branches=$(jq -n --arg branch "$SINGLE_BRANCH" -c '[$branch]')
           else
-            all=$(gh api repos/FOGProject/fogproject/branches --paginate --jq '.[].name')
-            matched=$(printf '%s\n' "$all" | grep -E '^(working-1\.6|dev-branch)$|^(rc-|feature-)' || true)
+            matched=$(printf '%s\n' "$all" | grep -E '^(working-[0-9]+\.[0-9]+|dev-branch)$|^(rc-|feature-)' || true)
             branches=$(printf '%s\n' "$matched" | jq -R -s -c 'split("\n") | map(select(length > 0))')
           fi
           echo "branches=$branches" >> "$GITHUB_OUTPUT"
+          echo "newest_working=$newest_working" >> "$GITHUB_OUTPUT"
 
           {
             echo "## Watched branches"
@@ -648,7 +656,7 @@ jobs:
         # Deliberately a second token rather than widening the one above: that
         # one is scoped to fogproject because that is the only repo it pushes
         # to, and this step writes to fog-workflows and nothing else.
-        if: contains(fromJson('["dev-branch", "working-1.6"]'), matrix.branch)
+        if: (matrix.branch == 'dev-branch' || matrix.branch == needs.discover-branches.outputs.newest_working)
         with:
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
@@ -662,7 +670,7 @@ jobs:
         # version that is not there. Predates the retry loop; the loop just
         # made it easy to see.
         if: >-
-          contains(fromJson('["dev-branch", "working-1.6"]'), matrix.branch)
+          (matrix.branch == 'dev-branch' || matrix.branch == needs.discover-branches.outputs.newest_working)
           && steps.commit.outputs.raced != 'true'
         env:
           # Was github.token, which works only while this workflow runs in
@@ -697,7 +705,12 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+          # The newest working-* branch publishes as beta.json, so the README
+          # link survives the next release branch. The label still names it.
           path="badges/${{ matrix.branch }}.json"
+          if [ "${{ matrix.branch }}" = "${{ needs.discover-branches.outputs.newest_working }}" ]; then
+            path="badges/beta.json"
+          fi
           body=$(jq -n \
             --arg label "${{ matrix.branch }}" \
             --arg message "$version" \
