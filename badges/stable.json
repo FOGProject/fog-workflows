@@ -1,1 +1,7 @@
-{"schemaVersion":1,"label":"stable","message":"1.8.1","color":"blue","cacheSeconds":3600}
+{
+  "schemaVersion": 1,
+  "label": "stable",
+  "message": "1.8.1.30",
+  "color": "blue",
+  "cacheSeconds": 3600
+}
