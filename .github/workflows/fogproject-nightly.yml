@@ -22,7 +22,8 @@ name: fogproject nightly compatibility matrix
 #
 # WHERE THE ISSUE LIVES. fogproject issues with the label `ci-nightly`. One
 # open issue collects every red night: a new red night comments on it. A
-# fully green night does not touch issues.
+# fully green night does not touch issues. The `issue` job opens it when ANY
+# job of the run failed or was cancelled, or when the badges job failed.
 #
 # Needs the fog-workflows App to hold contents:write and issues:write on
 # fogproject.
@@ -154,12 +155,18 @@ jobs:
           url="https://x-access-token:${GH_TOKEN}@github.com/FOGProject/fogproject.git"
           work="$RUNNER_TEMP/ci-badges-clone"
           # An empty ls-remote means the orphan branch does not exist yet.
-          if [ -n "$(git ls-remote --heads "$url" ci-badges)" ]; then
+          # ls-remote on its own line: a failure must fail the step, not fall
+          # into the orphan path below.
+          remote_heads=$(git ls-remote --heads "$url" ci-badges)
+          if [ -n "$remote_heads" ]; then
             git clone --quiet --depth=1 --branch ci-badges "$url" "$work"
           else
             git clone --quiet --depth=1 "$url" "$work"
             git -C "$work" switch --orphan ci-badges
-            git -C "$work" rm -rfq . || true
+            # Only an empty index is tolerated; `git rm` on no paths fails.
+            if [ -n "$(git -C "$work" ls-files)" ]; then
+              git -C "$work" rm -rfq .
+            fi
           fi
           cp -r "$RUNNER_TEMP/badges/." "$work/"
           cd "$work"
@@ -174,24 +181,54 @@ jobs:
               commit -q -m "Nightly compatibility badges for run ${{ github.run_id }}"
           git push --quiet origin HEAD:ci-badges
 
+  issue:
+    # Its own job, so a badge failure (or a missing badge token) cannot stop
+    # the issue. Opens when ANY job of the run failed or was cancelled: a
+    # version leg, vendor, pins, rehearsal, or the badges job itself.
+    needs: [matrix, badges]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fogproject"
+
       - name: Open or update the nightly issue
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RUN_TOKEN: ${{ github.token }}
+          BADGES_RESULT: ${{ needs.badges.result }}
         shell: bash
         run: |
           set -euo pipefail
-          failing=$(cat "$RUNNER_TEMP/failing.txt")
+          # The jobs API lists every job of this run, called-workflow jobs
+          # included. This job is still running, so its conclusion is null
+          # and it never lists itself.
+          failing=$(GH_TOKEN="$RUN_TOKEN" gh api \
+            "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" \
+            --paginate --jq '.jobs[]
+              | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+              | "\(.name) (\(.conclusion))"')
+          if [ "$BADGES_RESULT" != success ]; then
+            failing=$(printf '%s\nbadges job (%s)' "$failing" "$BADGES_RESULT" | sed '/^$/d')
+          fi
           if [ -z "$failing" ]; then
-            echo "Every leg passed. Issues untouched."
+            echo "Every job passed. Issues untouched."
             exit 0
           fi
           repo=FOGProject/fogproject
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          body=$(printf 'These legs of the nightly compatibility matrix failed:\n\n%s\n\nRun: %s\n' \
+          body=$(printf 'These jobs of the nightly compatibility matrix failed:\n\n%s\n\nRun: %s\n' \
             "$(printf '%s\n' "$failing" | sed 's/^/- /')" "$run_url")
 
+          # No early-exit grep: runners ignore SIGPIPE, so grep -q could make
+          # the writer fail and read as "label missing".
           if ! gh label list --repo "$repo" --limit 200 --json name --jq '.[].name' \
-              | grep -qxF ci-nightly; then
+              | grep -xF ci-nightly >/dev/null; then
             gh label create ci-nightly --repo "$repo" \
               --description "Nightly compatibility matrix is red" --color d93f0b
           fi

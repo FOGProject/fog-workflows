@@ -57,15 +57,19 @@ on:
         required: false
         type: boolean
         # true by default so every caller that does not say otherwise keeps the
-        # full matrix: stable-releases.yml (the release gate) and fogproject's
-        # dependabot-vendor.yml. Only fogproject's tests.yml passes false.
+        # full matrix: stable-releases.yml (the release gate). Only
+        # fogproject's tests.yml passes false.
         default: true
 
 concurrency:
   # repository and branch are in the group so two calls inside one nightly run
   # (dev-branch and working-1.9) do not cancel each other. For a pull request
-  # the extra parts are constant, so the group still means "this PR".
-  group: fogproject-tests-${{ inputs.repository }}-${{ inputs.branch }}-${{ github.event.pull_request.number || github.ref }}
+  # the extra parts are constant, so the group still means "this PR", and a
+  # superseded pull request run is still cancelled by the next push.
+  # github.workflow is the CALLER's workflow name in a called workflow, so the
+  # stable release call (stable-releases.yml), the nightly call and a pull
+  # request's tests.yml can never share a group and cancel each other.
+  group: fogproject-tests-${{ github.workflow }}-${{ inputs.repository }}-${{ inputs.branch }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
