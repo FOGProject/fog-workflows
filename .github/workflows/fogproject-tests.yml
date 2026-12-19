@@ -52,9 +52,24 @@ on:
         required: false
         type: boolean
         default: true
+      full_matrix:
+        description: 'Run the full PHP and database matrix. false runs only the pull request tier (PHP 7.4; mariadb:10.5, mariadb:11.8, mysql:8.0.13).'
+        required: false
+        type: boolean
+        # true by default so every caller that does not say otherwise keeps the
+        # full matrix: stable-releases.yml (the release gate). Only
+        # fogproject's tests.yml passes false.
+        default: true
 
 concurrency:
-  group: fogproject-tests-${{ github.event.pull_request.number || github.ref }}
+  # repository and branch are in the group so two calls inside one nightly run
+  # (dev-branch and working-1.9) do not cancel each other. For a pull request
+  # the extra parts are constant, so the group still means "this PR", and a
+  # superseded pull request run is still cancelled by the next push.
+  # github.workflow is the CALLER's workflow name in a called workflow, so the
+  # stable release call (stable-releases.yml), the nightly call and a pull
+  # request's tests.yml can never share a group and cancel each other.
+  group: fogproject-tests-${{ github.workflow }}-${{ inputs.repository }}-${{ inputs.branch }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -68,11 +83,16 @@ jobs:
         # 8.3 is what the project is developed on. Running both is what
         # catches the documented failure where PHP-8-only syntax lints
         # clean and then dies as a bodyless 500 on a 7.4 server.
-        php: ['7.4', '8.3']
+        # Only "tests (PHP 7.4)" is a required check. Pull requests and the
+        # merge queue call with full_matrix: false and get 7.4 alone; PHP 8.3
+        # runs nightly (fogproject-nightly.yml) and in the release gate.
+        # phpstan analyses against PHP 8.5 on every pull request.
+        php: ${{ fromJSON(inputs.full_matrix && '["7.4","8.3"]' || '["7.4"]') }}
         # 8.4 and 8.5 are advisory (forum topic 18333): they show a new PHP
         # release's breakage before a user's distro ships it. They are not
         # required checks, and their names carry ", advisory" so the required
-        # "tests (PHP 7.4)" and "tests (PHP 8.3)" contexts keep their names.
+        # "tests (PHP 7.4)" context keeps its name. They run only when
+        # full_matrix is true and advisory_php is true (the nightly run).
         # Promote one by dropping advisory here and adding it to the
         # dev-branch ruleset in the same change.
         #
@@ -80,7 +100,7 @@ jobs:
         # A reusable-workflow call fails when ANY of its jobs fails, and the
         # ruleset does not apply there, so an advisory leg left in would stop
         # the release and close the release pull request.
-        include: ${{ fromJSON(inputs.advisory_php && '[{"php":"8.4","advisory":true},{"php":"8.5","advisory":true}]' || '[]') }}
+        include: ${{ fromJSON(inputs.full_matrix && inputs.advisory_php && '[{"php":"8.4","advisory":true},{"php":"8.5","advisory":true}]' || '[]') }}
 
     steps:
       - name: Check out the pull request
@@ -375,6 +395,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Which servers run. The pull request tier (full_matrix: false) is the
+        # three REQUIRED legs: the MariaDB floor, the far side of the collation
+        # boundary and the MySQL floor. The full matrix adds mysql:8.0 and the
+        # advisory mysql:9, which run nightly (fogproject-nightly.yml) and in
+        # the release gate. `server` names stay byte-identical to the check
+        # context names. A leg with no `image` below runs the image of the same
+        # name as `server`: mysql:8.0 and mysql:9.
+        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || '["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]') }}
+        # Per-leg fields. Each entry matches a `server` above and adds to it,
+        # so an entry never creates a leg that is not in the list.
         include:
           # The realistic floor, and the exact version in the GH-1147 report
           # (10.5.29 on Rocky 9). Also the first time anyone has actually RUN
@@ -401,30 +431,28 @@ jobs:
           # So this leg was a duplicate of the 10.5 one and could never have
           # exercised the thing it was added for. 11.8 can. (fogproject
           # scripts/background_scripts/probe_schema_collation_matrix.sh.)
+          # Required: 10.5 cannot see this boundary.
           - server: mariadb:11.8
             image: mariadb:11.8
             dbtests: true
-          # MySQL has never had the UCA-14.0.0 collations at all, so it catches
-          # the same class of failure from the other vendor.
-          - server: mysql:8.0
-            image: mysql:8.0
           # The MySQL floor. 8.0.13 is the first MySQL that takes an expression
           # as a column DEFAULT, so it is the oldest MySQL the schema can
           # install on. It runs the DB-backed tests as well as the schema.
-          # Not yet in the dev-branch ruleset's required contexts.
+          # Required.
           - server: mysql:8.0.13
             image: mysql:8.0.13
             dbtests: true
-          # ADVISORY. Ubuntu 26.10 ships MySQL 9, and that is where FOG first
-          # broke on MySQL (fogproject #2115, #2121). The floating tag follows
-          # each new 9.x release, so a red leg here can be MySQL's change, not
-          # the pull request's. It is advisory because "schema on mysql:9" is
-          # NOT in the dev-branch ruleset's required contexts. It still goes
-          # red on a failure. Do not add continue-on-error: that turns a
-          # failure green, which is how the MySQL break went unseen.
-          - server: mysql:9
-            image: mysql:9
-
+          # mysql:8.0 (full matrix only; nightly and release gate). MySQL has
+          # never had the UCA-14.0.0 collations at all, so it catches the same
+          # class of failure from the other vendor. Its image is `server`.
+          #
+          # mysql:9 (full matrix only; ADVISORY). Ubuntu 26.10 ships MySQL 9,
+          # and that is where FOG first broke on MySQL (fogproject #2115,
+          # #2121). The floating tag follows each new 9.x release, so a red
+          # leg here can be MySQL's change, not the pull request's. It is not
+          # a required context. It still goes red on a failure. Do not add
+          # continue-on-error: that turns a failure green, which is how the
+          # MySQL break went unseen. Its image is `server`.
 
     steps:
       - name: Check out the pull request
@@ -480,12 +508,12 @@ jobs:
           img=
           for wait in 0 20 60; do
             sleep "$wait"
-            for src in "mirror.gcr.io/library/${{ matrix.image }}" "docker.io/library/${{ matrix.image }}"; do
+            for src in "mirror.gcr.io/library/${{ matrix.image || matrix.server }}" "docker.io/library/${{ matrix.image || matrix.server }}"; do
               if docker pull -q "$src"; then img=$src; break 2; fi
               echo "pull of $src failed; trying the next source"
             done
           done
-          [ -n "$img" ] || { echo "::error::could not pull ${{ matrix.image }} from either source"; exit 1; }
+          [ -n "$img" ] || { echo "::error::could not pull ${{ matrix.image || matrix.server }} from either source"; exit 1; }
           docker run -d --name db -p 3306:3306 --tmpfs /var/lib/mysql \
             -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes \
             -e MYSQL_ALLOW_EMPTY_PASSWORD=yes \

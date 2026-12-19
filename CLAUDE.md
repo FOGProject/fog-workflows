@@ -257,3 +257,18 @@ don't "simplify" those back to the default `GITHUB_TOKEN` just because the call 
 - `package_man` is only ever `"apt"` or `"dnf"`; `reusable_distro_workflow.yml` branches on this
   string directly rather than using a lookup table.
 - Distro-validation runners are pinned to `ubuntu-24.04`.
+
+## fogproject-nightly.yml
+
+- Runs fogproject's full version matrix nightly (06:17 UTC) and on `workflow_dispatch`, for
+  `dev-branch` and `working-1.9`. It calls `fogproject-tests.yml` with `full_matrix: true` and
+  `advisory_php: true`. Pull requests call the same file with `full_matrix: false`.
+- The `badges` job writes shields.io endpoint JSON to fogproject's orphan branch `ci-badges`,
+  one file per branch and leg: `<branch>/<slug>.json` (for example `dev-branch/php-8.3.json`,
+  `working-1.9/mariadb-11.8.json`). This is separate from the `badges/` files in this repo.
+  fogproject's README reads them.
+- The `issue` job opens, or comments on, one open fogproject issue with the label `ci-nightly`
+  when any job of the run failed or was cancelled, or when the badges job failed.
+- The badge parser depends on the caller job id `matrix` and on the job name shape
+  `<caller> (<branch>) / <job>`. Renaming the job or changing the matrix key breaks it. It
+  fails loudly (an error when it finds no legs); it does not publish nothing and pass.

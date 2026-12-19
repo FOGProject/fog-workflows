@@ -1,0 +1,243 @@
+name: fogproject nightly compatibility matrix
+
+# Runs fogproject's FULL version matrix once a night, publishes one badge per
+# leg, and opens (or comments on) an issue when a leg is red.
+#
+# WHY. Pull requests used to gate on every PHP and database version. Most of
+# those legs say the same thing on nearly every pull request, and they slow
+# the merge queue. So a pull request and its merge-queue run now gate only on
+# the floor and ceiling legs (fogproject-tests.yml, full_matrix: false):
+# PHP 7.4; mariadb:10.5 (database floor); mariadb:11.8 (far side of the
+# utf8mb3_uca1400 collation boundary, which 10.5 cannot see); mysql:8.0.13
+# (MySQL floor); plus phpstan against PHP 8.5. The middle and advisory legs
+# (PHP 8.3, 8.4, 8.5; mysql:8.0; mysql:9) run here instead, on dev-branch and
+# on the Beta line. The stable release gate (stable-releases.yml) keeps the
+# full matrix by default. A version that breaks shows up here the next
+# morning, as a red badge and an issue, not as a blocked pull request.
+#
+# WHERE THE BADGES LIVE. Shields.io endpoint JSON, one file per branch and
+# leg, on fogproject's orphan branch `ci-badges`:
+#     <branch>/<slug>.json   e.g. dev-branch/php-8.3.json
+# fogproject's README.md renders them through img.shields.io/endpoint.
+#
+# WHERE THE ISSUE LIVES. fogproject issues with the label `ci-nightly`. One
+# open issue collects every red night: a new red night comments on it. A
+# fully green night does not touch issues. The `issue` job opens it when ANY
+# job of the run failed or was cancelled, or when the badges job failed.
+#
+# Needs the fog-workflows App to hold contents:write and issues:write on
+# fogproject.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  matrix:
+    # The job id is part of the check names the badges job reads below:
+    # "matrix (dev-branch) / tests (PHP 8.3)". Do not rename it without
+    # changing the parser in the `badges` job.
+    strategy:
+      fail-fast: false
+      matrix:
+        # dev-branch is the patch line for the release on stable;
+        # working-1.9 is the Beta line. Change this list when the Beta line
+        # is renamed, and the README table in fogproject with it.
+        branch: [dev-branch, working-1.9]
+    uses: ./.github/workflows/fogproject-tests.yml
+    with:
+      repository: FOGProject/fogproject
+      branch: ${{ matrix.branch }}
+      full_matrix: true
+      advisory_php: true
+
+  badges:
+    needs: matrix
+    # Runs when a leg is red; that is when it matters most.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fogproject"
+
+      - name: Read this run's leg results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Job names of a called workflow are "<caller job> / <called job>".
+          # With a matrix on the caller the caller part carries the matrix
+          # value: "matrix (dev-branch) / tests (PHP 8.3)". Observed on a
+          # stable-releases.yml run (no matrix): "run-unit-tests / tests
+          # (PHP 8.3)".
+          gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" \
+            --paginate --jq '.jobs[] | {name, conclusion}' \
+            | jq -s '.' > "$RUNNER_TEMP/jobs.json"
+          echo "Jobs seen in this run:"
+          jq -r '.[] | "  \(.name)  [\(.conclusion)]"' "$RUNNER_TEMP/jobs.json"
+
+      - name: Build the badge files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          tmp = os.environ["RUNNER_TEMP"]
+          jobs = json.load(open(f"{tmp}/jobs.json"))
+          out = f"{tmp}/badges"
+          os.makedirs(out, exist_ok=True)
+
+          caller = re.compile(r"^matrix \((?P<branch>[^)]+)\) / (?P<leg>.+)$")
+          php = re.compile(r"^tests \(PHP (?P<v>[0-9.]+)(, advisory)?\)$")
+          db = re.compile(r"^schema on (?P<s>[a-z]+:[0-9.]+)$")
+
+          # Legs that are not version legs (vendor, pins, rehearsal,
+          # upgrade from stable) are not badges.
+          failing = []
+          written = 0
+          for j in jobs:
+              m = caller.match(j["name"])
+              if not m:
+                  continue
+              leg = m["leg"]
+              p, d = php.match(leg), db.match(leg)
+              if p:
+                  slug, label = "php-" + p["v"], "PHP " + p["v"]
+              elif d:
+                  slug = d["s"].replace(":", "-")
+                  label = d["s"].replace(":", " ")
+              else:
+                  continue
+              c = j["conclusion"]
+              if c == "success":
+                  msg, colour = "passing", "brightgreen"
+              elif c in ("failure", "cancelled", "timed_out"):
+                  msg, colour = "failing", "red"
+                  failing.append(f"{m['branch']}: {leg} ({c})")
+              else:
+                  # skipped or still null: leave the old badge alone.
+                  continue
+              d_out = os.path.join(out, m["branch"])
+              os.makedirs(d_out, exist_ok=True)
+              with open(os.path.join(d_out, slug + ".json"), "w") as f:
+                  json.dump({"schemaVersion": 1, "label": label,
+                             "message": msg, "color": colour}, f)
+                  f.write("\n")
+              written += 1
+
+          # A parser that matches nothing must fail loudly, not publish
+          # nothing and look green.
+          if written == 0:
+              print("::error::No leg of 'matrix (<branch>) / ...' found in this run's jobs.")
+              sys.exit(1)
+          open(f"{tmp}/failing.txt", "w").write("\n".join(failing) + ("\n" if failing else ""))
+          print(f"{written} badge file(s); {len(failing)} failing leg(s)")
+          PY
+
+      - name: Publish the badges to ci-badges
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://x-access-token:${GH_TOKEN}@github.com/FOGProject/fogproject.git"
+          work="$RUNNER_TEMP/ci-badges-clone"
+          # An empty ls-remote means the orphan branch does not exist yet.
+          # ls-remote on its own line: a failure must fail the step, not fall
+          # into the orphan path below.
+          remote_heads=$(git ls-remote --heads "$url" ci-badges)
+          if [ -n "$remote_heads" ]; then
+            git clone --quiet --depth=1 --branch ci-badges "$url" "$work"
+          else
+            git clone --quiet --depth=1 "$url" "$work"
+            git -C "$work" switch --orphan ci-badges
+            # Only an empty index is tolerated; `git rm` on no paths fails.
+            if [ -n "$(git -C "$work" ls-files)" ]; then
+              git -C "$work" rm -rfq .
+            fi
+          fi
+          cp -r "$RUNNER_TEMP/badges/." "$work/"
+          cd "$work"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Badges unchanged. Nothing to commit."
+            exit 0
+          fi
+          # A workflow bot identity, not a person.
+          git -c user.name='fog-workflows[bot]' \
+              -c user.email='fog-workflows[bot]@users.noreply.github.com' \
+              commit -q -m "Nightly compatibility badges for run ${{ github.run_id }}"
+          git push --quiet origin HEAD:ci-badges
+
+  issue:
+    # Its own job, so a badge failure (or a missing badge token) cannot stop
+    # the issue. Opens when ANY job of the run failed or was cancelled: a
+    # version leg, vendor, pins, rehearsal, or the badges job itself.
+    needs: [matrix, badges]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fogproject"
+
+      - name: Open or update the nightly issue
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RUN_TOKEN: ${{ github.token }}
+          BADGES_RESULT: ${{ needs.badges.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The jobs API lists every job of this run, called-workflow jobs
+          # included. This job is still running, so its conclusion is null
+          # and it never lists itself.
+          failing=$(GH_TOKEN="$RUN_TOKEN" gh api \
+            "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" \
+            --paginate --jq '.jobs[]
+              | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+              | "\(.name) (\(.conclusion))"')
+          if [ "$BADGES_RESULT" != success ]; then
+            failing=$(printf '%s\nbadges job (%s)' "$failing" "$BADGES_RESULT" | sed '/^$/d')
+          fi
+          if [ -z "$failing" ]; then
+            echo "Every job passed. Issues untouched."
+            exit 0
+          fi
+          repo=FOGProject/fogproject
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          body=$(printf 'These jobs of the nightly compatibility matrix failed:\n\n%s\n\nRun: %s\n' \
+            "$(printf '%s\n' "$failing" | sed 's/^/- /')" "$run_url")
+
+          # No early-exit grep: runners ignore SIGPIPE, so grep -q could make
+          # the writer fail and read as "label missing".
+          if ! gh label list --repo "$repo" --limit 200 --json name --jq '.[].name' \
+              | grep -xF ci-nightly >/dev/null; then
+            gh label create ci-nightly --repo "$repo" \
+              --description "Nightly compatibility matrix is red" --color d93f0b
+          fi
+
+          existing=$(gh issue list --repo "$repo" --label ci-nightly --state open \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$repo" --body "$body"
+          else
+            gh issue create --repo "$repo" --label ci-nightly \
+              --title "Nightly compatibility matrix is red" --body "$body"
+          fi
