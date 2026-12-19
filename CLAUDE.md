@@ -264,6 +264,11 @@ don't "simplify" those back to the default `GITHUB_TOKEN` just because the call 
   `dev-branch` and `working-1.9`. It calls `fogproject-tests.yml` with `full_matrix: true` and
   `advisory_php: true`. Pull requests call the same file with `full_matrix: false`: PHP 7.4 and the
   `mariadb:10.5` floor leg only. mariadb:11.8, mysql:8.0.13, mysql:8.0 and mysql:9 run nightly.
+- The `branches` job runs first. It finds the Beta line as the newest `working-<major>.<minor>`
+  branch of fogproject (`git ls-remote`, anchored regex, `sort -V`), and fails if it finds none.
+  The matrix is `["dev-branch", <beta>]`, so nothing needs editing when 1.9 releases.
+  The Beta branch's badges are also written to `beta/<slug>.json`, plus `beta/branch.json`
+  (label `Feature/Beta`, message the branch name).
 - The `badges` job writes shields.io endpoint JSON to fogproject's orphan branch `ci-badges`,
   one file per branch and leg: `<branch>/<slug>.json` (for example `dev-branch/php-8.3.json`,
   `working-1.9/mariadb-11.8.json`). This is separate from the `badges/` files in this repo.
