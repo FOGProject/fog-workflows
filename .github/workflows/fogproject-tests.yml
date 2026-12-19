@@ -53,7 +53,7 @@ on:
         type: boolean
         default: true
       full_matrix:
-        description: 'Run the full PHP and database matrix. false runs only the pull request tier (PHP 7.4; mariadb:10.5, mariadb:11.8, mysql:8.0.13).'
+        description: 'Run the full PHP and database matrix. false runs only the pull request tier (PHP 7.4; mariadb:10.5, the database floor).'
         required: false
         type: boolean
         # true by default so every caller that does not say otherwise keeps the
@@ -396,13 +396,13 @@ jobs:
       fail-fast: false
       matrix:
         # Which servers run. The pull request tier (full_matrix: false) is the
-        # three REQUIRED legs: the MariaDB floor, the far side of the collation
-        # boundary and the MySQL floor. The full matrix adds mysql:8.0 and the
-        # advisory mysql:9, which run nightly (fogproject-nightly.yml) and in
-        # the release gate. `server` names stay byte-identical to the check
+        # one REQUIRED leg: the MariaDB floor. The full matrix adds mariadb:11.8
+        # (far side of the collation boundary), mysql:8.0.13 (the MySQL floor),
+        # mysql:8.0 and the advisory mysql:9, which run nightly
+        # (fogproject-nightly.yml) and in the release gate. `server` names stay byte-identical to the check
         # context names. A leg with no `image` below runs the image of the same
         # name as `server`: mysql:8.0 and mysql:9.
-        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || '["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]') }}
+        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || '["mariadb:10.5"]') }}
         # Per-leg fields. Each entry matches a `server` above and adds to it,
         # so an entry never creates a leg that is not in the list.
         include:
@@ -623,8 +623,10 @@ jobs:
       #
       # THREE LEGS, chosen by `dbtests` in the matrix: the MariaDB floor
       # (10.5.29), the far side of the collation boundary (11.8) and the MySQL
-      # floor (8.0.13). These tests assert on join semantics, TEMPORARY tables
-      # and defaults, and a floor server is where an older server's gaps show.
+      # floor (8.0.13). The pull request tier runs the floor leg only. The
+      # full matrix (nightly, release gate) runs all three. These tests assert
+      # on join semantics, TEMPORARY tables and defaults, and a floor server
+      # is where an older server's gaps show.
       # The legs run in parallel, so the extra legs add no wall time.
       #
       # DISCOVERED, not listed. Any test naming FOG_TEST_DSN has a database

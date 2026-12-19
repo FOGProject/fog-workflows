@@ -111,17 +111,16 @@ name: fogproject PR regeneration
 #   reader wants -- and doubly so after the section above, where not re-running
 #   CI is the whole objective. It is a deadlock, and no longer a hypothetical
 #   one: the long-lived branches have carried the ruleset "long-lived branches:
-#   pull request gate" since 2026-08-26. It now requires nine status contexts
-#   (eight `fogproject / ...` plus phpstan) --
+#   pull request gate" since 2026-08-26. It now requires seven status contexts
+#   (six `fogproject / ...` plus phpstan) --
 #
 #     fogproject / tests (PHP 7.4)         fogproject / schema on mariadb:10.5
 #     fogproject / vendor matches composer.lock
-#     fogproject / schema on mariadb:11.8  fogproject / schema on mysql:8.0.13
 #     fogproject / release pins resolve    fogproject / upgrade rehearsal
 #     fogproject / upgrade from stable     phpstan
 #
-#   PHP 8.3 and mysql:8.0 no longer gate pull requests; they run nightly
-#   (fogproject-nightly.yml).
+#   PHP 8.3, mariadb:11.8, mysql:8.0.13 and mysql:8.0 no longer gate pull
+#   requests; they run nightly (fogproject-nightly.yml).
 #
 #   Checks attach to the head SHA. A push that produces no workflow run leaves
 #   the new head carrying none of those nine and parks the pull request on

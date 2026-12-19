@@ -6,11 +6,11 @@ name: fogproject nightly compatibility matrix
 # WHY. Pull requests used to gate on every PHP and database version. Most of
 # those legs say the same thing on nearly every pull request, and they slow
 # the merge queue. So a pull request and its merge-queue run now gate only on
-# the floor and ceiling legs (fogproject-tests.yml, full_matrix: false):
-# PHP 7.4; mariadb:10.5 (database floor); mariadb:11.8 (far side of the
-# utf8mb3_uca1400 collation boundary, which 10.5 cannot see); mysql:8.0.13
-# (MySQL floor); plus phpstan against PHP 8.5. The middle and advisory legs
-# (PHP 8.3, 8.4, 8.5; mysql:8.0; mysql:9) run here instead, on dev-branch and
+# the floor legs (fogproject-tests.yml, full_matrix: false):
+# PHP 7.4; mariadb:10.5 (database floor); plus phpstan against PHP 8.5. The
+# other legs (PHP 8.3, 8.4, 8.5; mariadb:11.8, the far side of the
+# utf8mb3_uca1400 collation boundary, which 10.5 cannot see; mysql:8.0.13,
+# the MySQL floor; mysql:8.0; mysql:9) run here instead, on dev-branch and
 # on the Beta line. The stable release gate (stable-releases.yml) keeps the
 # full matrix by default. A version that breaks shows up here the next
 # morning, as a red badge and an issue, not as a blocked pull request.
