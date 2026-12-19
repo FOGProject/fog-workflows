@@ -6,11 +6,11 @@ name: fogproject nightly compatibility matrix
 # WHY. Pull requests used to gate on every PHP and database version. Most of
 # those legs say the same thing on nearly every pull request, and they slow
 # the merge queue. So a pull request and its merge-queue run now gate only on
-# the floor and ceiling legs (fogproject-tests.yml, full_matrix: false):
-# PHP 7.4; mariadb:10.5 (database floor); mariadb:11.8 (far side of the
-# utf8mb3_uca1400 collation boundary, which 10.5 cannot see); mysql:8.0.13
-# (MySQL floor); plus phpstan against PHP 8.5. The middle and advisory legs
-# (PHP 8.3, 8.4, 8.5; mysql:8.0; mysql:9) run here instead, on dev-branch and
+# the floor legs (fogproject-tests.yml, full_matrix: false):
+# PHP 7.4; mariadb:10.5 (database floor); plus phpstan against PHP 8.5. The
+# other legs (PHP 8.3, 8.4, 8.5; mariadb:11.8, the far side of the
+# utf8mb3_uca1400 collation boundary, which 10.5 cannot see; mysql:8.0.13,
+# the MySQL floor; mysql:8.0; mysql:9) run here instead, on dev-branch and
 # on the Beta line. The stable release gate (stable-releases.yml) keeps the
 # full matrix by default. A version that breaks shows up here the next
 # morning, as a red badge and an issue, not as a blocked pull request.
@@ -18,6 +18,11 @@ name: fogproject nightly compatibility matrix
 # WHERE THE BADGES LIVE. Shields.io endpoint JSON, one file per branch and
 # leg, on fogproject's orphan branch `ci-badges`:
 #     <branch>/<slug>.json   e.g. dev-branch/php-8.3.json
+# The Beta line (the newest working-<major>.<minor> branch, found by the
+# `branches` job) is also written under the alias `beta/<slug>.json`, and
+# `beta/branch.json` is a "Feature/Beta" badge whose message is the branch
+# name. The README points at `beta/`, so it needs no edit when the Beta line
+# moves.
 # fogproject's README.md renders them through img.shields.io/endpoint.
 #
 # WHERE THE ISSUE LIVES. fogproject issues with the label `ci-nightly`. One
@@ -38,17 +43,46 @@ permissions:
   actions: read
 
 jobs:
+  branches:
+    # The Beta line is the newest working-<major>.<minor> branch of fogproject,
+    # the same rule FOGUpdater uses for the Beta channel (fogproject#2043). It
+    # moves by itself when a new working-* branch is cut. dev-branch is the
+    # patch line and never moves.
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.find.outputs.list }}
+      beta: ${{ steps.find.outputs.beta }}
+    steps:
+      - id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          # ls-remote on its own line: a failure must fail the step, never
+          # fall back to a stale branch name.
+          heads=$(git ls-remote --heads https://github.com/FOGProject/fogproject.git 'refs/heads/working-*')
+          # ls-remote patterns match the ref TAIL, so filter the names exactly.
+          beta=$(printf '%s\n' "$heads" | awk '{print $2}' \
+            | { grep -E '^refs/heads/working-[0-9]+\.[0-9]+$' || true; } \
+            | sed 's#^refs/heads/##' | sort -V | tail -n 1)
+          if [ -z "$beta" ]; then
+            echo "::error::no working-<major>.<minor> branch found on FOGProject/fogproject"
+            exit 1
+          fi
+          echo "Beta line: $beta"
+          echo "beta=$beta" >> "$GITHUB_OUTPUT"
+          echo "list=[\"dev-branch\",\"$beta\"]" >> "$GITHUB_OUTPUT"
+
   matrix:
+    needs: branches
     # The job id is part of the check names the badges job reads below:
     # "matrix (dev-branch) / tests (PHP 8.3)". Do not rename it without
     # changing the parser in the `badges` job.
     strategy:
       fail-fast: false
       matrix:
-        # dev-branch is the patch line for the release on stable;
-        # working-1.9 is the Beta line. Change this list when the Beta line
-        # is renamed, and the README table in fogproject with it.
-        branch: [dev-branch, working-1.9]
+        # dev-branch is the patch line for the release on stable. The second
+        # entry is the Beta line, found by the `branches` job.
+        branch: ${{ fromJSON(needs.branches.outputs.list) }}
     uses: ./.github/workflows/fogproject-tests.yml
     with:
       repository: FOGProject/fogproject
@@ -57,7 +91,7 @@ jobs:
       advisory_php: true
 
   badges:
-    needs: matrix
+    needs: [branches, matrix]
     # Runs when a leg is red; that is when it matters most.
     if: always()
     runs-on: ubuntu-latest
@@ -89,6 +123,8 @@ jobs:
 
       - name: Build the badge files
         shell: bash
+        env:
+          BETA: ${{ needs.branches.outputs.beta }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -99,6 +135,10 @@ jobs:
           out = f"{tmp}/badges"
           os.makedirs(out, exist_ok=True)
 
+          beta = os.environ["BETA"]
+          if not beta:
+              print("::error::the branches job gave no Beta branch.")
+              sys.exit(1)
           caller = re.compile(r"^matrix \((?P<branch>[^)]+)\) / (?P<leg>.+)$")
           php = re.compile(r"^tests \(PHP (?P<v>[0-9.]+)(, advisory)?\)$")
           db = re.compile(r"^schema on (?P<s>[a-z]+:[0-9.]+)$")
@@ -129,12 +169,16 @@ jobs:
               else:
                   # skipped or still null: leave the old badge alone.
                   continue
-              d_out = os.path.join(out, m["branch"])
-              os.makedirs(d_out, exist_ok=True)
-              with open(os.path.join(d_out, slug + ".json"), "w") as f:
-                  json.dump({"schemaVersion": 1, "label": label,
-                             "message": msg, "color": colour}, f)
-                  f.write("\n")
+              # The Beta branch is also written under the stable alias
+              # `beta/`, so the README never names a branch.
+              dirs = [m["branch"]] + (["beta"] if m["branch"] == beta else [])
+              for d_name in dirs:
+                  d_out = os.path.join(out, d_name)
+                  os.makedirs(d_out, exist_ok=True)
+                  with open(os.path.join(d_out, slug + ".json"), "w") as f:
+                      json.dump({"schemaVersion": 1, "label": label,
+                                 "message": msg, "color": colour}, f)
+                      f.write("\n")
               written += 1
 
           # A parser that matches nothing must fail loudly, not publish
@@ -142,6 +186,12 @@ jobs:
           if written == 0:
               print("::error::No leg of 'matrix (<branch>) / ...' found in this run's jobs.")
               sys.exit(1)
+          # The README header badge: label Feature/Beta, message the branch.
+          os.makedirs(os.path.join(out, "beta"), exist_ok=True)
+          with open(os.path.join(out, "beta", "branch.json"), "w") as f:
+              json.dump({"schemaVersion": 1, "label": "Feature/Beta",
+                         "message": beta, "color": "blue"}, f)
+              f.write("\n")
           open(f"{tmp}/failing.txt", "w").write("\n".join(failing) + ("\n" if failing else ""))
           print(f"{written} badge file(s); {len(failing)} failing leg(s)")
           PY
