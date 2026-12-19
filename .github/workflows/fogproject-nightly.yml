@@ -62,8 +62,8 @@ jobs:
           heads=$(git ls-remote --heads https://github.com/FOGProject/fogproject.git 'refs/heads/working-*')
           # ls-remote patterns match the ref TAIL, so filter the names exactly.
           beta=$(printf '%s\n' "$heads" | awk '{print $2}' \
-            | grep -E '^refs/heads/working-[0-9]+\.[0-9]+$' \
-            | sed 's#^refs/heads/##' | sort -V | tail -n 1 || true)
+            | { grep -E '^refs/heads/working-[0-9]+\.[0-9]+$' || true; } \
+            | sed 's#^refs/heads/##' | sort -V | tail -n 1)
           if [ -z "$beta" ]; then
             echo "::error::no working-<major>.<minor> branch found on FOGProject/fogproject"
             exit 1

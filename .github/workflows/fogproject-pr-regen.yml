@@ -123,7 +123,7 @@ name: fogproject PR regeneration
 #   requests; they run nightly (fogproject-nightly.yml).
 #
 #   Checks attach to the head SHA. A push that produces no workflow run leaves
-#   the new head carrying none of those nine and parks the pull request on
+#   the new head carrying none of those seven and parks the pull request on
 #   "Expected -- waiting for status to be reported" forever. The App token is
 #   both the convention here and the functional requirement; they agree.
 #

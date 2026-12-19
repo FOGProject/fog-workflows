@@ -261,7 +261,7 @@ don't "simplify" those back to the default `GITHUB_TOKEN` just because the call 
 ## fogproject-nightly.yml
 
 - Runs fogproject's full version matrix nightly (06:17 UTC) and on `workflow_dispatch`, for
-  `dev-branch` and `working-1.9`. It calls `fogproject-tests.yml` with `full_matrix: true` and
+  `dev-branch` and the Beta line (the newest `working-*`, found by the `branches` job). It calls `fogproject-tests.yml` with `full_matrix: true` and
   `advisory_php: true`. Pull requests call the same file with `full_matrix: false`: PHP 7.4 and the
   `mariadb:10.5` floor leg only. mariadb:11.8, mysql:8.0.13, mysql:8.0 and mysql:9 run nightly.
 - The `branches` job runs first. It finds the Beta line as the newest `working-<major>.<minor>`

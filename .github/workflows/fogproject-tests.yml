@@ -63,7 +63,7 @@ on:
 
 concurrency:
   # repository and branch are in the group so two calls inside one nightly run
-  # (dev-branch and working-1.9) do not cancel each other. For a pull request
+  # (dev-branch and the newest working-*) do not cancel each other. For a pull request
   # the extra parts are constant, so the group still means "this PR", and a
   # superseded pull request run is still cancelled by the next push.
   # github.workflow is the CALLER's workflow name in a called workflow, so the
@@ -399,9 +399,10 @@ jobs:
         # one REQUIRED leg: the MariaDB floor. The full matrix adds mariadb:11.8
         # (far side of the collation boundary), mysql:8.0.13 (the MySQL floor),
         # mysql:8.0 and the advisory mysql:9, which run nightly
-        # (fogproject-nightly.yml) and in the release gate. `server` names stay byte-identical to the check
-        # context names. A leg with no `image` below runs the image of the same
-        # name as `server`: mysql:8.0 and mysql:9.
+        # (fogproject-nightly.yml) and in the release gate. `server` names
+        # stay byte-identical to the check context names. A leg with no
+        # `image` below runs the image of the same name as `server`: mysql:8.0
+        # and mysql:9.
         server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || '["mariadb:10.5"]') }}
         # Per-leg fields. Each entry matches a `server` above and adds to it,
         # so an entry never creates a leg that is not in the list.
@@ -431,14 +432,14 @@ jobs:
           # So this leg was a duplicate of the 10.5 one and could never have
           # exercised the thing it was added for. 11.8 can. (fogproject
           # scripts/background_scripts/probe_schema_collation_matrix.sh.)
-          # Required: 10.5 cannot see this boundary.
+          # Nightly and release gate: 10.5 cannot see this boundary.
           - server: mariadb:11.8
             image: mariadb:11.8
             dbtests: true
           # The MySQL floor. 8.0.13 is the first MySQL that takes an expression
           # as a column DEFAULT, so it is the oldest MySQL the schema can
           # install on. It runs the DB-backed tests as well as the schema.
-          # Required.
+          # Nightly and release gate.
           - server: mysql:8.0.13
             image: mysql:8.0.13
             dbtests: true
