@@ -71,6 +71,9 @@ jobs:
         # message instead of going quietly wrong. Installing it is what makes
         # the suite actually run.
         run: |
+          # Drop Microsoft's apt repo from the runner image: nothing here needs
+          # it, and its outage fails apt-get update and ejects the PR.
+          grep -l 'packages.microsoft.com' /etc/apt/sources.list.d/* 2>/dev/null | xargs -r sudo rm -f
           sudo apt-get update -qq
           sudo apt-get install -y -qq gawk
           # Debian's alternatives put gawk ahead of mawk, but assert it rather
