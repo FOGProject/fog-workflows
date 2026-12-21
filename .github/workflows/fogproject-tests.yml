@@ -432,8 +432,31 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Which servers the `schema` matrix runs. See the note on `server` there.
+  schema_plan:
+    name: schema plan
+    runs-on: ubuntu-latest
+    outputs:
+      servers: ${{ steps.plan.outputs.servers }}
+    steps:
+      - id: plan
+        env:
+          FULL: ${{ inputs.full_matrix }}
+          LEGS: ${{ inputs.run_schema_legs }}
+        run: |
+          if [ "$FULL" = 'true' ]; then
+            s='["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]'
+          elif [ "$LEGS" = 'false' ]; then
+            s='["mariadb:10.5"]'
+          else
+            s='["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]'
+          fi
+          echo "full_matrix=$FULL run_schema_legs=$LEGS -> $s"
+          echo "servers=$s" >> "$GITHUB_OUTPUT"
+
   schema:
     name: schema on ${{ matrix.server }}
+    needs: schema_plan
     runs-on: ubuntu-latest
 
     # Nothing in CI has ever executed FOG's schema against a database. Four
@@ -476,12 +499,12 @@ jobs:
         # pull request tier. Their contexts are not required; the `schema_legs`
         # job below gathers them into the one required context.
         #
-        # format() and not the bare input: a boolean the caller passes from
-        # an expression reaches `strategy` as the string 'false', which is
-        # truthy, so `inputs.run_schema_legs && ...` added the legs on a
-        # docs-only run (observed on fogproject#3220). format() renders a
-        # real boolean and that string the same way.
-        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || (format('{0}', inputs.run_schema_legs) == 'true' && '["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]' || '["mariadb:10.5"]')) }}
+        # The list comes from the `schema_plan` job, not from `inputs` here:
+        # in `strategy`, an input the caller sets from an expression read as
+        # true even when the caller passed false, so a docs-only run still
+        # added the two legs (fogproject#3220, twice). A step reads the input
+        # correctly, so a step computes the list.
+        server: ${{ fromJSON(needs.schema_plan.outputs.servers) }}
         # Per-leg fields. Each entry matches a `server` above and adds to it,
         # so an entry never creates a leg that is not in the list.
         include:
@@ -833,20 +856,24 @@ jobs:
   # floor's own context says which leg it was.
   schema_legs:
     name: schema legs (mariadb:11.8, mysql:8.0.13)
-    needs: schema
+    needs: [schema_plan, schema]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Every schema leg passed or was skipped
+      - name: Every schema leg passed
+        # Only `success` passes. The matrix always runs (a filtered leg
+        # skips its steps and still succeeds), so `skipped` here means the
+        # plan failed and no leg ran: that must not read as a pass.
         env:
           RESULT: ${{ needs.schema.result }}
-          RAN: ${{ inputs.full_matrix || format('{0}', inputs.run_schema_legs) == 'true' }}
+          SERVERS: ${{ needs.schema_plan.outputs.servers }}
         run: |
-          echo "schema matrix result: $RESULT (extra legs in this run: $RAN)"
-          case "$RESULT" in
-            success|skipped) ;;
-            *) echo "::error::A schema leg did not pass ($RESULT). Read the 'schema on ...' contexts."; exit 1 ;;
-          esac
+          echo "schema matrix result: $RESULT (servers: $SERVERS)"
+          if [ "$RESULT" != success ]; then
+            echo "::error::The schema legs did not pass ($RESULT). Read the 'schema on ...' contexts and 'schema plan'."
+            exit 1
+          fi
+          case "$SERVERS" in *mysql:8.0.13*) RAN=true ;; *) RAN=false ;; esac
           {
             echo '### schema legs'
             echo ''
