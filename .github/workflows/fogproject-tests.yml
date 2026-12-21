@@ -60,6 +60,49 @@ on:
         # full matrix: stable-releases.yml (the release gate). Only
         # fogproject's tests.yml passes false.
         default: true
+      # PATH FILTERS (fogproject 2026-12-21 decision). The caller's `changes`
+      # job reads the pull request's or the queue entry's diff and passes
+      # these. Every default runs the job, so a caller that passes nothing
+      # (the nightly, the release gate, an older tests.yml) tests everything,
+      # and a failed diff computation fails toward running.
+      #
+      # A skipped job must still REPORT its context, or a required check
+      # parks the pull request. A job skipped by a job-level `if` reports
+      # `skipped`, which a ruleset counts as success -- but only a job with
+      # no matrix keeps its name. A skipped MATRIX job reports its raw
+      # template ("tests (PHP ${{ matrix.php }})") and orphans the context.
+      # So the matrix jobs (suite, schema, upgrade15) still start and skip
+      # their steps; vendor, pins and rehearsal skip at the job level.
+      suite_tests:
+        description: 'Space-separated test files to run instead of the whole suite. Empty runs everything. A docs-only change passes the tests that read documentation.'
+        required: false
+        type: string
+        default: ''
+      run_db_floor:
+        description: 'Run the schema leg on mariadb:10.5 (the database floor). false skips its steps; the context still reports.'
+        required: false
+        type: boolean
+        default: true
+      run_schema_legs:
+        description: 'Add the mariadb:11.8 and mysql:8.0.13 schema legs to the pull request tier. The caller sets it when the diff touches the schema.'
+        required: false
+        type: boolean
+        default: true
+      run_upgrade:
+        description: 'Run the upgrade rehearsal and upgrade from stable.'
+        required: false
+        type: boolean
+        default: true
+      run_vendor:
+        description: 'Run the vendor matches composer.lock check.'
+        required: false
+        type: boolean
+        default: true
+      run_pins:
+        description: 'Run the release pins resolve check.'
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   # repository and branch are in the group so two calls inside one nightly run
@@ -150,7 +193,9 @@ jobs:
           fi
 
       - name: Install efitools
-        if: steps.sb_test.outputs.present == 'true'
+        # Not for a subset run (suite_tests): the subset is the tests that
+        # read documentation, and none of them needs this.
+        if: steps.sb_test.outputs.present == 'true' && inputs.suite_tests == ''
         # secureboot-authvars.test.sh skips itself when efitools is absent,
         # and run-all.sh counts a skip as a pass. Installing it is the
         # difference between that test being enforced and being decorative,
@@ -175,7 +220,7 @@ jobs:
           fi
 
       - name: Install jsdom
-        if: steps.dom_test.outputs.present == 'true'
+        if: steps.dom_test.outputs.present == 'true' && inputs.suite_tests == ''
         # Outside the checkout, so nothing lands in the tree the suite scans.
         # Pinned so a jsdom release cannot change a required check by itself.
         # --ignore-scripts: no install hooks run.
@@ -190,6 +235,7 @@ jobs:
       # tests but no install step goes red. A branch without a root
       # composer.json require-dev has nothing to install and is left alone.
       - name: Install the root dev dependencies
+        if: inputs.suite_tests == ''
         shell: bash
         run: |
           if [ -f composer.json ] && grep -q '"require-dev"' composer.json; then
@@ -223,8 +269,26 @@ jobs:
         # pipefail -- so the pipe into tee would discard the suite's exit
         # status and pass whatever it returned. See the schema job for what
         # that actually cost.
+        #
+        # SUITE_TESTS (the suite_tests input) names a subset: a docs-only
+        # change runs only the tests that read documentation. It is an env
+        # value, never pasted into the script, and unquoted on purpose so
+        # each path is one argument. A named file that does not exist fails
+        # the step rather than passing on nothing.
         shell: bash
-        run: sh tests/run-all.sh | tee "$RUNNER_TEMP/suite.txt"
+        env:
+          SUITE_TESTS: ${{ inputs.suite_tests }}
+        run: |
+          if [ -n "$SUITE_TESTS" ]; then
+            for t in $SUITE_TESTS; do
+              [ -f "$t" ] || { echo "::error::suite_tests names $t, which this tree does not have."; exit 1; }
+            done
+            echo "Subset run (suite_tests): $SUITE_TESTS"
+            # shellcheck disable=SC2086
+            sh tests/run-all.sh $SUITE_TESTS | tee "$RUNNER_TEMP/suite.txt"
+          else
+            sh tests/run-all.sh | tee "$RUNNER_TEMP/suite.txt"
+          fi
 
       - name: Summarise
         if: always()
@@ -240,6 +304,9 @@ jobs:
   vendor:
     name: vendor matches composer.lock
     runs-on: ubuntu-latest
+    # No matrix, so a job-level skip keeps the context name and reports
+    # `skipped`, which the ruleset counts as success. See PATH FILTERS.
+    if: ${{ inputs.run_vendor }}
 
     # tests/vendor-committed.test.php already checks that every locked package
     # is PRESENT and that the advisory acceptance is still declared. What it
@@ -403,7 +470,12 @@ jobs:
         # stay byte-identical to the check context names. A leg with no
         # `image` below runs the image of the same name as `server`: mysql:8.0
         # and mysql:9.
-        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || '["mariadb:10.5"]') }}
+        #
+        # A pull request that touches the schema (run_schema_legs, set by the
+        # caller's path filter) also runs mariadb:11.8 and mysql:8.0.13 in the
+        # pull request tier. Their contexts are not required; the `schema_legs`
+        # job below gathers them into the one required context.
+        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || (inputs.run_schema_legs && '["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]' || '["mariadb:10.5"]')) }}
         # Per-leg fields. Each entry matches a `server` above and adds to it,
         # so an entry never creates a leg that is not in the list.
         include:
@@ -470,8 +542,22 @@ jobs:
         # the tree rather than the branch name, because the branch that has the
         # test is a thing that will change and the presence of the file is the
         # actual precondition.
+        #
+        # SKIP_FLOOR: the caller's path filter found nothing the floor leg
+        # tests (run_db_floor: false). Only the pull request tier skips; the
+        # full matrix always runs. Every later step keys off `present`, so
+        # `false` here skips the leg and the context still reports.
+        env:
+          SKIP_FLOOR: ${{ !inputs.full_matrix && !inputs.run_db_floor && matrix.server == 'mariadb:10.5' }}
         run: |
-          if [ -f tests/schema-executes.test.php ]; then
+          if [ "$SKIP_FLOOR" = 'true' ]; then
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+            {
+              echo '### schema'
+              echo ''
+              echo 'The path filter found no change this leg tests. Skipped.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f tests/schema-executes.test.php ]; then
             echo 'present=true' >> "$GITHUB_OUTPUT"
           else
             echo 'present=false' >> "$GITHUB_OUTPUT"
@@ -726,9 +812,50 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # ONE REQUIRED CONTEXT FOR THE SCHEMA LEGS (fogproject 2026-12-21).
+  #
+  # The mariadb:11.8 and mysql:8.0.13 legs run on a pull request only when its
+  # diff touches the schema, so their own contexts appear on some pull
+  # requests and not others. A ruleset cannot require a context that is
+  # sometimes absent: the pull request would park on "Expected -- waiting for
+  # status to be reported". This job ALWAYS runs and always reports, so it is
+  # the context the ruleset requires.
+  #
+  # It fails when any leg of the `schema` matrix failed or was cancelled, and
+  # passes otherwise, including when the extra legs did not run. The floor
+  # leg is in the same matrix, so a floor failure fails this context too; the
+  # floor's own context says which leg it was.
+  schema_legs:
+    name: schema legs (mariadb:11.8, mysql:8.0.13)
+    needs: schema
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every schema leg passed or was skipped
+        env:
+          RESULT: ${{ needs.schema.result }}
+          RAN: ${{ inputs.full_matrix || inputs.run_schema_legs }}
+        run: |
+          echo "schema matrix result: $RESULT (extra legs in this run: $RAN)"
+          case "$RESULT" in
+            success|skipped) ;;
+            *) echo "::error::A schema leg did not pass ($RESULT). Read the 'schema on ...' contexts."; exit 1 ;;
+          esac
+          {
+            echo '### schema legs'
+            echo ''
+            if [ "$RAN" = 'true' ]; then
+              echo 'mariadb:11.8 and mysql:8.0.13 ran and passed.'
+            else
+              echo 'The schema did not change, so mariadb:11.8 and mysql:8.0.13 did not run.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
   rehearsal:
     name: upgrade rehearsal
     runs-on: ubuntu-latest
+    # No matrix: a job-level skip keeps the name. See PATH FILTERS.
+    if: ${{ inputs.run_upgrade }}
 
     # A DECAY GATE, not the rehearsal.
     #
@@ -897,10 +1024,13 @@ jobs:
       matrix:
         from: [stable]
 
+    # A matrix job, so a path-filter skip cannot be a job-level `if` (see
+    # PATH FILTERS): the job starts, the service is not started (an empty
+    # image starts no service container), and the probe reports absent.
     services:
       db:
         # Docker Hub mirror: see the schema job's services block.
-        image: mirror.gcr.io/library/mariadb:11.8
+        image: ${{ inputs.run_upgrade && 'mirror.gcr.io/library/mariadb:11.8' || '' }}
         env:
           MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
         ports:
@@ -920,8 +1050,17 @@ jobs:
 
       - name: Does this branch have the 1.5 upgrade gate?
         id: probe
+        env:
+          RUN_UPGRADE: ${{ inputs.run_upgrade }}
         run: |
-          if [ -f tests/upgrade-from-15-ci.test.sh ]; then
+          if [ "$RUN_UPGRADE" != 'true' ]; then
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+            {
+              echo '### upgrade from ${{ matrix.from }}'
+              echo ''
+              echo 'The path filter found no change this gate tests. Skipped.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f tests/upgrade-from-15-ci.test.sh ]; then
             echo 'present=true' >> "$GITHUB_OUTPUT"
           else
             echo 'present=false' >> "$GITHUB_OUTPUT"
@@ -1007,6 +1146,8 @@ jobs:
   pins:
     name: release pins resolve
     runs-on: ubuntu-latest
+    # No matrix: a job-level skip keeps the name. See PATH FILTERS.
+    if: ${{ inputs.run_pins }}
 
     # fogproject GH-1030. Since GH-1029 the bundled plugins and the iPXE
     # binaries are fetched from pinned releases rather than committed, and
