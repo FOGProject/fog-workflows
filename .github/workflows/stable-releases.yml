@@ -580,6 +580,25 @@ jobs:
           gh pr create -B dev-branch -H stable --title "merge stable - ${TAG} into dev" --body "Pull Request for syncing stable release commit back to dev after a release"
           gh pr merge stable --merge --subject "merge stable - ${TAG} into dev"
   
+  # The download page on fogproject.org is built from the latest release.
+  # Rebuild it now rather than at the site's next scheduled build.
+  update-website:
+    needs: tag-and-release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fogproject.org"
+
+      - name: Ask fogproject.org to rebuild
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: gh api repos/FOGProject/fogproject.org/dispatches -f event_type=fog-release
+
   discord-success:
     needs: tag-and-release
     runs-on: ubuntu-24.04
