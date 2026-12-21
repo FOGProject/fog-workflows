@@ -437,22 +437,30 @@ jobs:
     name: schema plan
     runs-on: ubuntu-latest
     outputs:
-      servers: ${{ steps.plan.outputs.servers }}
+      legs: ${{ steps.plan.outputs.legs }}
     steps:
       - id: plan
+        # One JSON object per leg: `server` (the context name), `image`
+        # (what is pulled; absent means the image named `server`) and
+        # `dbtests` (also run the FOG_TEST_DSN tests). The schema job's
+        # matrix notes say why each leg exists.
         env:
           FULL: ${{ inputs.full_matrix }}
           LEGS: ${{ inputs.run_schema_legs }}
         run: |
+          floor='{"server":"mariadb:10.5","image":"mariadb:10.5.29","dbtests":true}'
+          m118='{"server":"mariadb:11.8","image":"mariadb:11.8","dbtests":true}'
+          my8013='{"server":"mysql:8.0.13","image":"mysql:8.0.13","dbtests":true}'
           if [ "$FULL" = 'true' ]; then
-            s='["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]'
+            legs="[$floor,$m118,{\"server\":\"mysql:8.0\"},$my8013,{\"server\":\"mysql:9\"}]"
           elif [ "$LEGS" = 'false' ]; then
-            s='["mariadb:10.5"]'
+            legs="[$floor]"
           else
-            s='["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]'
+            legs="[$floor,$m118,$my8013]"
           fi
-          echo "full_matrix=$FULL run_schema_legs=$LEGS -> $s"
-          echo "servers=$s" >> "$GITHUB_OUTPUT"
+          echo "full_matrix=$FULL run_schema_legs=$LEGS -> $legs"
+          printf '%s' "$legs" | jq -e . >/dev/null
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
   schema:
     name: schema on ${{ matrix.server }}
@@ -499,15 +507,19 @@ jobs:
         # pull request tier. Their contexts are not required; the `schema_legs`
         # job below gathers them into the one required context.
         #
-        # The list comes from the `schema_plan` job, not from `inputs` here:
-        # in `strategy`, an input the caller sets from an expression read as
-        # true even when the caller passed false, so a docs-only run still
-        # added the two legs (fogproject#3220, twice). A step reads the input
-        # correctly, so a step computes the list.
-        server: ${{ fromJSON(needs.schema_plan.outputs.servers) }}
-        # Per-leg fields. Each entry matches a `server` above and adds to it,
-        # so an entry never creates a leg that is not in the list.
-        include:
+        # The legs come from the `schema_plan` job as an include-only matrix:
+        # one leg per entry, each with its own fields. The per-leg notes
+        # below describe the entries the plan writes.
+        #
+        # WHY NOT `server: [...]` PLUS A STATIC `include:`. An include entry
+        # whose `server` is not in the `server` list does not attach to a
+        # leg: it ADDS one. So the pull request tier, which listed only
+        # mariadb:10.5, has run mariadb:11.8 and mysql:8.0.13 on every pull
+        # request too (found on fogproject#3220). The plan writes only the
+        # legs that should run, with their fields.
+        include: ${{ fromJSON(needs.schema_plan.outputs.legs) }}
+        # Per-leg notes (the entries are in schema_plan):
+        #
           # The realistic floor, and the exact version in the GH-1147 report
           # (10.5.29 on Rocky 9). Also the first time anyone has actually RUN
           # the CHARSET=utf8mb3 probe GH-1152 flags as unverified inference.
@@ -515,10 +527,8 @@ jobs:
           # supported floor and a floating 10.5 tag moves under it. `server`
           # stays `mariadb:10.5`: it names a required check context, and a
           # rename would leave every open pull request waiting on a check that
-          # never reports.
-          - server: mariadb:10.5
-            image: mariadb:10.5.29
-            dbtests: true
+          # never reports. Entry: mariadb:10.5, image mariadb:10.5.29, dbtests.
+          #
           # The far side of the collation boundary. This leg was pinned at
           # 11.4 on the strength of fogproject GH-1152's opening claim that
           # "MariaDB >= 11.4" resolves a bare CHARSET=utf8 to
@@ -533,17 +543,13 @@ jobs:
           # So this leg was a duplicate of the 10.5 one and could never have
           # exercised the thing it was added for. 11.8 can. (fogproject
           # scripts/background_scripts/probe_schema_collation_matrix.sh.)
-          # Nightly and release gate: 10.5 cannot see this boundary.
-          - server: mariadb:11.8
-            image: mariadb:11.8
-            dbtests: true
+          # 10.5 cannot see this boundary. Entry: mariadb:11.8, dbtests.
+          #
           # The MySQL floor. 8.0.13 is the first MySQL that takes an expression
           # as a column DEFAULT, so it is the oldest MySQL the schema can
           # install on. It runs the DB-backed tests as well as the schema.
-          # Nightly and release gate.
-          - server: mysql:8.0.13
-            image: mysql:8.0.13
-            dbtests: true
+          # Entry: mysql:8.0.13, dbtests.
+          #
           # mysql:8.0 (full matrix only; nightly and release gate). MySQL has
           # never had the UCA-14.0.0 collations at all, so it catches the same
           # class of failure from the other vendor. Its image is `server`.
@@ -866,7 +872,7 @@ jobs:
         # plan failed and no leg ran: that must not read as a pass.
         env:
           RESULT: ${{ needs.schema.result }}
-          SERVERS: ${{ needs.schema_plan.outputs.servers }}
+          SERVERS: ${{ needs.schema_plan.outputs.legs }}
         run: |
           echo "schema matrix result: $RESULT (servers: $SERVERS)"
           if [ "$RESULT" != success ]; then
