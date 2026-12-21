@@ -475,7 +475,13 @@ jobs:
         # caller's path filter) also runs mariadb:11.8 and mysql:8.0.13 in the
         # pull request tier. Their contexts are not required; the `schema_legs`
         # job below gathers them into the one required context.
-        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || (inputs.run_schema_legs && '["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]' || '["mariadb:10.5"]')) }}
+        #
+        # format() and not the bare input: a boolean the caller passes from
+        # an expression reaches `strategy` as the string 'false', which is
+        # truthy, so `inputs.run_schema_legs && ...` added the legs on a
+        # docs-only run (observed on fogproject#3220). format() renders a
+        # real boolean and that string the same way.
+        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || (format('{0}', inputs.run_schema_legs) == 'true' && '["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]' || '["mariadb:10.5"]')) }}
         # Per-leg fields. Each entry matches a `server` above and adds to it,
         # so an entry never creates a leg that is not in the list.
         include:
@@ -834,7 +840,7 @@ jobs:
       - name: Every schema leg passed or was skipped
         env:
           RESULT: ${{ needs.schema.result }}
-          RAN: ${{ inputs.full_matrix || inputs.run_schema_legs }}
+          RAN: ${{ inputs.full_matrix || format('{0}', inputs.run_schema_legs) == 'true' }}
         run: |
           echo "schema matrix result: $RESULT (extra legs in this run: $RAN)"
           case "$RESULT" in
