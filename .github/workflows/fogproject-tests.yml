@@ -623,6 +623,13 @@ jobs:
       #   Measured on the serial chain (2026-12-15): mysql:8.0.13 went from
       #   13:02 to 10:08; the MariaDB legs did not change. All five images
       #   boot on tmpfs (mariadb:11.8 included, which defaults to O_DIRECT).
+      # - MySQL only: the redo-log options stop log_writer and log_flusher
+      #   spinning. With one client statement at a time they burned about
+      #   1.5 cores of the 4-vCPU runner (2026-12-22, schema-clone tests:
+      #   mysqld CPU fell about 55%, summed test time about 45%). The others
+      #   drop durability the tmpfs datadir never had, and the statement
+      #   instrumentation no test reads. None changes SQL semantics.
+      #   MariaDB does not know the spin variables, so they are gated.
       # Started before PHP setup so the server boots while PHP installs.
       # "Wait for the server" below is still the readiness gate.
       - name: Start the database
@@ -640,10 +647,15 @@ jobs:
             done
           done
           [ -n "$img" ] || { echo "::error::could not pull ${{ matrix.image || matrix.server }} from either source"; exit 1; }
+          extra=
+          case "$img" in
+            */mysql:*) extra='--innodb-log-spin-cpu-abs-lwm=4294967295 --innodb-log-wait-for-flush-spin-hwm=0 --innodb-purge-threads=1 --innodb-flush-log-at-trx-commit=0 --performance-schema=0' ;;
+          esac
+          # $extra is unquoted on purpose: it splits into separate flags.
           docker run -d --name db -p 3306:3306 --tmpfs /var/lib/mysql \
             -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes \
             -e MYSQL_ALLOW_EMPTY_PASSWORD=yes \
-            "$img" --skip-log-bin
+            "$img" --skip-log-bin $extra
 
       - name: Set up PHP 7.4
         if: steps.schema_test.outputs.present == 'true'
@@ -708,7 +720,8 @@ jobs:
             if php -r 'new PDO("mysql:host=127.0.0.1;port=3306", "root", "");' 2>/dev/null; then
               echo "server accepting connections after ${i}s"
               php -r '$p = new PDO("mysql:host=127.0.0.1;port=3306", "root", "");
-                echo "log_bin=", $p->query("SELECT @@log_bin")->fetchColumn(), "\n";'
+                echo "log_bin=", $p->query("SELECT @@log_bin")->fetchColumn(), "\n";
+                echo "performance_schema=", $p->query("SELECT @@performance_schema")->fetchColumn(), "\n";'
               exit 0
             fi
             sleep 1
