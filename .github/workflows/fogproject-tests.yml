@@ -654,7 +654,9 @@ jobs:
           # closed rather than skipping, which is deliberate: a DSN was
           # provided, so skipping would report a pass for a check that never ran.
           php-version: '7.4'
-          extensions: pdo_mysql, gettext, openssl, json
+          # apcu: the metrics endpoint counts requests only when it is there,
+          # so without it those tests skip (fogproject #3290).
+          extensions: pdo_mysql, gettext, openssl, json, apcu
           coverage: none
 
       # The DB-backed contract tests need opis/json-schema from the ROOT
