@@ -71,6 +71,23 @@ jobs:
         shell: bash
         run: sh tests/run-all.sh | tee "$RUNNER_TEMP/suite.txt"
 
+      - name: Compile the plugin classes on the real FOG core
+        # The suite uses stand-ins for core. They cannot show a plugin class
+        # that does not fit its core parent, and PHP then stops every page
+        # (FOGProject/fogproject#3631). The core trees go outside the
+        # checkout, because tests of the suite scan the whole repository.
+        shell: bash
+        run: |
+          test -f tests/plugin-classes-load-on-core.test.php || exit 0
+          url=https://github.com/FOGProject/fogproject.git
+          beta=$(git ls-remote --heads "$url" 'refs/heads/working-*' | sed 's#.*refs/heads/##' | sort -V | tail -n 1)
+          for branch in dev-branch $beta; do
+            echo "== $branch"
+            git clone -q --depth 1 --filter=blob:none --sparse --branch "$branch" "$url" "$RUNNER_TEMP/core-$branch"
+            git -C "$RUNNER_TEMP/core-$branch" sparse-checkout set packages/web/src
+            FOG_CORE="$RUNNER_TEMP/core-$branch" php tests/plugin-classes-load-on-core.test.php
+          done
+
       - name: Summarize
         if: always()
         run: |
