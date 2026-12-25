@@ -238,11 +238,18 @@ jobs:
       # skip, when CI=true and the library is missing, so a branch that has the
       # tests but no install step goes red. A branch without a root
       # composer.json require-dev has nothing to install and is left alone.
+      # GitHub can refuse a package download (HTTP 429), so the
+      # install is tried three times (fogproject#3870).
       - name: Install the root dev dependencies
         if: inputs.suite_tests == ''
         shell: bash
         run: |
           if [ -f composer.json ] && grep -q '"require-dev"' composer.json; then
+            for pause in 30 90; do
+              composer install --no-interaction --no-progress --prefer-dist && exit 0
+              echo "composer install failed. Next try in ${pause}s."
+              sleep "$pause"
+            done
             composer install --no-interaction --no-progress --prefer-dist
           else
             echo "No root composer.json require-dev on this branch. Nothing to install."
@@ -386,7 +393,14 @@ jobs:
 
       - name: Reinstall from the lock
         if: steps.composer_tree.outputs.present == 'true'
-        run: composer install --no-interaction --no-progress
+        # Three tries, for a refused download, HTTP 429 (fogproject#3870).
+        run: |
+          for pause in 30 90; do
+            composer install --no-interaction --no-progress && exit 0
+            echo "composer install failed. Next try in ${pause}s."
+            sleep "$pause"
+          done
+          composer install --no-interaction --no-progress
         working-directory: packages/web
 
       - name: Compare package content
@@ -694,6 +708,7 @@ jobs:
       # composer.json require-dev, the same as the `suite` job. Only the leg
       # that runs the DB-backed tests needs it. A branch with no root
       # require-dev has nothing to install and is left alone.
+      # Three tries, as in the `suite` job (fogproject#3870).
       - name: Install the root dev dependencies
         if: >-
           steps.schema_test.outputs.present == 'true'
@@ -701,6 +716,11 @@ jobs:
         shell: bash
         run: |
           if [ -f composer.json ] && grep -q '"require-dev"' composer.json; then
+            for pause in 30 90; do
+              composer install --no-interaction --no-progress --prefer-dist && exit 0
+              echo "composer install failed. Next try in ${pause}s."
+              sleep "$pause"
+            done
             composer install --no-interaction --no-progress --prefer-dist
           else
             echo "No root composer.json require-dev on this branch. Nothing to install."
