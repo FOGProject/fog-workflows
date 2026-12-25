@@ -448,9 +448,20 @@ jobs:
         # (what is pulled; absent means the image named `server`) and
         # `dbtests` (also run the FOG_TEST_DSN tests). The schema job's
         # matrix notes say why each leg exists.
+        #
+        # PARTS. In the pull request tier each leg with `dbtests` is split
+        # into $PARTS legs: `part` of `parts`. Each runs the schema and its
+        # own share of the database tests. One leg took about 15 minutes,
+        # every other required check 7 or fewer, so this leg alone set the
+        # speed of the merge queue. Part 1 keeps the plain context name, which
+        # the ruleset requires. The other parts are gated by `schema_legs`,
+        # which is required too and fails when any leg of the matrix fails.
+        # The full matrix (nightly, release gate) is not split: nobody waits
+        # for it.
         env:
           FULL: ${{ inputs.full_matrix }}
           LEGS: ${{ inputs.run_schema_legs }}
+          PARTS: 3
         run: |
           floor='{"server":"mariadb:10.5","image":"mariadb:10.5.29","dbtests":true}'
           m118='{"server":"mariadb:11.8","image":"mariadb:11.8","dbtests":true}'
@@ -462,15 +473,20 @@ jobs:
           else
             legs="[$floor,$m118,$my8013]"
           fi
+          if [ "$FULL" != 'true' ]; then
+            legs=$(printf '%s' "$legs" | jq -c --argjson n "$PARTS" \
+              '[.[] as $leg | range(1; $n + 1) | $leg + {part: ., parts: $n}]')
+          fi
           echo "full_matrix=$FULL run_schema_legs=$LEGS -> $legs"
           printf '%s' "$legs" | jq -e . >/dev/null
           echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
   schema:
-    name: schema on ${{ matrix.server }}
+    # Part 1 keeps the plain name: it is a required context. See PARTS.
+    name: schema on ${{ matrix.server }}${{ matrix.part > 1 && format(', part {0} of {1}', matrix.part, matrix.parts) || '' }}
     needs: schema_plan
     runs-on: ubuntu-latest
-    # A normal run takes 6 to 13 minutes. A test that hangs otherwise holds
+    # An unsplit run takes 6 to 15 minutes. A test that hangs otherwise holds
     # the merge queue for GitHub's limit of 6 hours.
     timeout-minutes: 40
 
@@ -789,6 +805,8 @@ jobs:
           FOG_TEST_DSN: mysql:host=127.0.0.1;port=3306;dbname=fogcitests
           FOG_TEST_USER: root
           FOG_TEST_PASS: ""
+          PART: ${{ matrix.part || 1 }}
+          PARTS: ${{ matrix.parts || 1 }}
         # `shell: bash` for pipefail, the same reason the schema step above
         # carries it -- without it a pipe into tee swallows php's exit status
         # and the step reports pass whatever the test said.
@@ -806,9 +824,14 @@ jobs:
           # the marked race tests in one serial chain. The walks go first
           # because they are the slowest, so they start at once.
           #
+          # Of a split leg, each part takes every $PARTS-th test of the same
+          # list, so each test runs in exactly one part and a new test needs
+          # no edit here. The walks are first in the list, so each part gets
+          # one of them.
+          #
           # An older branch (stable before that change, frozen working-1.6)
-          # has neither, so it falls through to the serial loop below
-          # unchanged.
+          # has neither, so it falls through to the serial loop below. That
+          # loop is not split: every part runs all of it.
           if grep -q FOG_TEST_SERIAL tests/run-all.sh 2>/dev/null; then
             # `|| true`: the step runs under `bash -eo pipefail`, and an empty
             # match (no walks, no other tests) is a non-zero grep, not a fault.
@@ -819,9 +842,11 @@ jobs:
               echo "::error::No test names FOG_TEST_DSN. This step is checking nothing."
               exit 1
             fi
+            mine=$(printf '%s\n' $walks $rest | awk -v n="$PARTS" -v p="$PART" '(NR - 1) % n == p - 1')
+            echo "part $PART of $PARTS: $(printf '%s\n' $mine | wc -l) of $(printf '%s\n' $walks $rest | wc -l) tests"
             # Unquoted on purpose: one argument per path. Test paths carry no
             # spaces.
-            sh tests/run-all.sh $walks $rest 2>&1 | tee "$RUNNER_TEMP/dbtests.txt"
+            sh tests/run-all.sh $mine 2>&1 | tee "$RUNNER_TEMP/dbtests.txt"
             exit "${PIPESTATUS[0]}"
           fi
           found=0
@@ -862,7 +887,7 @@ jobs:
         if: always() && steps.schema_test.outputs.present == 'true'
         run: |
           {
-            echo "### schema on ${{ matrix.server }}"
+            echo "### schema on ${{ matrix.server }}, part ${{ matrix.part || 1 }} of ${{ matrix.parts || 1 }}"
             echo ''
             echo '```'
             cat "$RUNNER_TEMP/schema.txt" 2>/dev/null || echo 'no output'
