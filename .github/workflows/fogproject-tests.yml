@@ -470,6 +470,9 @@ jobs:
     name: schema on ${{ matrix.server }}
     needs: schema_plan
     runs-on: ubuntu-latest
+    # A normal run takes 6 to 13 minutes. A test that hangs otherwise holds
+    # the merge queue for GitHub's limit of 6 hours.
+    timeout-minutes: 40
 
     # Nothing in CI has ever executed FOG's schema against a database. Four
     # independent reasons, all true before this job existed:
