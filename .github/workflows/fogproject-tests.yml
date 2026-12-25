@@ -785,6 +785,20 @@ jobs:
         shell: bash
         run: php tests/schema-executes.test.php 2>&1 | tee "$RUNNER_TEMP/schema.txt"
 
+      - name: Install jsdom for the DB-backed page tests
+        # A DB-backed test can also drive the page it renders in jsdom
+        # (fogproject#3828, hardware-model-rule-dialog-page-db.test.php). Such a
+        # test FAILS without jsdom when CI is set. The `suite` job installs it
+        # too, but has no database. Decided from the tree, so a branch without
+        # the jsdom finder is untouched. Keep the version equal to the suite job.
+        if: >-
+          steps.schema_test.outputs.present == 'true'
+          && matrix.dbtests
+          && hashFiles('tests/lib/find-jsdom.js') != ''
+        run: |
+          npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/jsdom" jsdom@31.2.0
+          echo "FOG_JSDOM_PATH=$RUNNER_TEMP/jsdom/node_modules" >> "$GITHUB_ENV"
+
       # The DB-backed halves of fogproject's own suite, which until now had
       # never run in CI on any workflow.
       #
