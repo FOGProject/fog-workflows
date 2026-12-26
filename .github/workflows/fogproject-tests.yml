@@ -177,7 +177,7 @@ jobs:
           coverage: none
 
       # Every test is a PHP process, and many start hundreds more (one for each
-      # request). The runner image loads about 70 extensions in each of them,
+      # request). The runner image loads about 65 extensions in each of them,
       # and that is most of the start: 31 ms, against 6 ms for PHP alone. FOG
       # uses none of these, and no test names one. An extension that is not in
       # this PHP is left out of the command. Never add one that FOG or a test
