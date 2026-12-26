@@ -518,7 +518,7 @@ jobs:
 
   schema:
     # Part 1 keeps the plain name: it is a required context. See PARTS.
-    name: schema on ${{ matrix.server }}${{ matrix.part > 1 && format(', part {0} of 4', matrix.part) || '' }}
+    name: schema on ${{ matrix.server }}${{ matrix.part > 1 && format(', part {0} of {1}', matrix.part, matrix.server == 'mariadb:10.5' && 5 || 4) || '' }}
     runs-on: ubuntu-latest
     # An unsplit run takes 6 to 15 minutes. A test that hangs otherwise holds
     # the merge queue for GitHub's limit of 6 hours.
@@ -570,15 +570,20 @@ jobs:
         # request too (found on fogproject#3220). So the image and "runs the
         # database tests" are worked out in the steps, from `server`.
         server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || inputs.run_schema_legs && '["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]' || '["mariadb:10.5"]') }}
-        # PARTS. In the pull request tier each leg is split into 4. Each part
+        # PARTS. In the pull request tier the floor is split into 5, because
+        # every pull request with code waits for it. The two schema legs are
+        # split into 4, to leave runners for other pull requests. Each part
         # runs the schema and its own share of the database tests, which
         # tests/run-all.sh of the branch picks by the time each one takes.
         # Part 1 keeps the plain context name, which the ruleset requires. The
         # other parts are gated by `schema_legs`, which is required too and
         # fails when any leg of the matrix fails. The full matrix (nightly,
-        # release gate) is not split: nobody waits for it. The number is also
-        # in `name` above and in PARTS of the test step.
-        part: ${{ fromJSON(!inputs.full_matrix && (inputs.run_db_floor || inputs.run_schema_legs) && '[1,2,3,4]' || '[1]') }}
+        # release gate) is not split: nobody waits for it. The numbers are also
+        # in `name` above, in `exclude` below and in PARTS of the test step.
+        part: ${{ fromJSON(!inputs.full_matrix && (inputs.run_db_floor || inputs.run_schema_legs) && '[1,2,3,4,5]' || '[1]') }}
+        exclude:
+          - {server: 'mariadb:11.8', part: 5}
+          - {server: 'mysql:8.0.13', part: 5}
         # Per-leg notes:
         #
           # The realistic floor, and the exact version in the GH-1147 report
@@ -887,7 +892,7 @@ jobs:
           FOG_TEST_USER: root
           FOG_TEST_PASS: ""
           PART: ${{ matrix.part || 1 }}
-          PARTS: ${{ inputs.full_matrix && 1 || 4 }}
+          PARTS: ${{ inputs.full_matrix && 1 || matrix.server == 'mariadb:10.5' && 5 || 4 }}
         # `shell: bash` for pipefail, the same reason the schema step above
         # carries it -- without it a pipe into tee swallows php's exit status
         # and the step reports pass whatever the test said.
