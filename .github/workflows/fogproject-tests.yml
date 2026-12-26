@@ -117,7 +117,10 @@ concurrency:
 
 jobs:
   suite:
-    name: tests (PHP ${{ matrix.php }}${{ matrix.advisory && ', advisory' || '' }})
+    # Two parts in the pull request tier, one job for each PHP in the full
+    # matrix. The required name `tests (PHP 7.4)` belongs to the `tests` job
+    # below, which reports the parts. See PARTS.
+    name: tests (PHP ${{ matrix.php }}${{ matrix.advisory && ', advisory' || '' }})${{ !inputs.full_matrix && format(', part {0}', matrix.part) || '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -131,6 +134,14 @@ jobs:
         # runs nightly (fogproject-nightly.yml) and in the release gate.
         # phpstan analyses against PHP 8.5 on every pull request.
         php: ${{ fromJSON(inputs.full_matrix && '["7.4","8.3"]' || '["7.4"]') }}
+        # PARTS. One machine needed 6 to 9 minutes for the suite, so the pull
+        # request tier splits it over two. tests/run-all.sh of the branch
+        # decides which test is in which part, by the time that each one
+        # takes, and pins that every test is in exactly one
+        # (tests/run-all-parts.test.sh). The full matrix (nightly, release
+        # gate) is not split: nobody waits for it. A subset run (suite_tests)
+        # is a few short tests, so it is one part.
+        part: ${{ fromJSON((inputs.full_matrix || inputs.suite_tests != '') && '[1]' || '[1,2]') }}
         # 8.4 and 8.5 are advisory (forum topic 18333): they show a new PHP
         # release's breakage before a user's distro ships it. They are not
         # required checks, and their names carry ", advisory" so the required
@@ -164,6 +175,29 @@ jobs:
           # fails 7 of 43 for exactly this reason.
           extensions: gettext, openssl, json
           coverage: none
+
+      # Every test is a PHP process, and many start hundreds more (one for each
+      # request). The runner image loads about 70 extensions in each of them,
+      # and that is most of the start: 31 ms, against 6 ms for PHP alone. FOG
+      # uses none of these, and no test names one. An extension that is not in
+      # this PHP is left out of the command. Never add one that FOG or a test
+      # can use: a test that skips without it would read as a pass.
+      - name: Do not load the PHP extensions that FOG never uses
+        shell: bash
+        env:
+          PHPV: ${{ matrix.php }}
+          UNUSED: >-
+            amqp ast dba ds enchant ffi igbinary imagick imap memcache
+            memcached mongodb msgpack odbc pdo_dblib pdo_firebird pdo_odbc
+            pdo_pgsql pdo_sqlsrv pgsql pspell redis snmp soap sqlsrv tidy
+            xmlrpc xsl yaml zmq
+        run: |
+          off=()
+          for m in $UNUSED; do
+            [ ! -e "/etc/php/$PHPV/mods-available/$m.ini" ] || off+=("$m")
+          done
+          [ "${#off[@]}" -eq 0 ] || sudo phpdismod -v "$PHPV" "${off[@]}"
+          php -m | tr '\n' ' '
 
       - name: Does this branch have the Secure Boot test?
         id: sb_test
@@ -289,6 +323,8 @@ jobs:
         shell: bash
         env:
           SUITE_TESTS: ${{ inputs.suite_tests }}
+          PART: ${{ matrix.part || 1 }}
+          PARTS: ${{ (inputs.full_matrix || inputs.suite_tests != '') && 1 || 2 }}
         run: |
           if [ -n "$SUITE_TESTS" ]; then
             for t in $SUITE_TESTS; do
@@ -297,6 +333,14 @@ jobs:
             echo "Subset run (suite_tests): $SUITE_TESTS"
             # shellcheck disable=SC2086
             sh tests/run-all.sh $SUITE_TESTS | tee "$RUNNER_TEMP/suite.txt"
+          elif grep -q FOG_TEST_PART tests/run-all.sh; then
+            FOG_TEST_PART=$PART/$PARTS sh tests/run-all.sh | tee "$RUNNER_TEMP/suite.txt"
+          elif [ "$PARTS" -gt 1 ] && grep -q FOG_TEST_SERIAL tests/run-all.sh; then
+            # A branch whose runner takes paths but knows no parts: every
+            # second test of the same list.
+            # shellcheck disable=SC2046
+            sh tests/run-all.sh $(ls tests/*.test.php tests/*.test.sh |
+              awk -v n="$PARTS" -v p="$PART" '(NR - 1) % n == p - 1') | tee "$RUNNER_TEMP/suite.txt"
           else
             sh tests/run-all.sh | tee "$RUNNER_TEMP/suite.txt"
           fi
@@ -305,12 +349,34 @@ jobs:
         if: always()
         run: |
           {
-            echo "### PHP ${{ matrix.php }}"
+            echo "### PHP ${{ matrix.php }}, part ${{ matrix.part || 1 }}"
             echo ''
             echo '```'
             tail -n 5 "$RUNNER_TEMP/suite.txt" 2>/dev/null || echo 'suite produced no output'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # THE REQUIRED CONTEXT `tests (PHP 7.4)`. It reports the parts of `suite` in
+  # the pull request tier and fails unless every one of them succeeded. In the
+  # full matrix the PHP legs carry their own names, so this job is skipped
+  # there (the nightly badges ignore a skipped job).
+  tests:
+    name: tests (PHP 7.4)
+    needs: suite
+    if: ${{ always() && !inputs.full_matrix }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every part passed
+        # Only `success` passes. A canceled or skipped part tested nothing.
+        env:
+          RESULT: ${{ needs.suite.result }}
+        run: |
+          echo "parts of the suite: $RESULT"
+          if [ "$RESULT" != success ]; then
+            echo "::error::A part of the suite did not pass ($RESULT). Read the 'tests (PHP 7.4), part N' jobs."
+            exit 1
+          fi
 
   vendor:
     name: vendor matches composer.lock
@@ -450,55 +516,9 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Which servers the `schema` matrix runs. See the note on `server` there.
-  schema_plan:
-    name: schema plan
-    runs-on: ubuntu-latest
-    outputs:
-      legs: ${{ steps.plan.outputs.legs }}
-    steps:
-      - id: plan
-        # One JSON object per leg: `server` (the context name), `image`
-        # (what is pulled; absent means the image named `server`) and
-        # `dbtests` (also run the FOG_TEST_DSN tests). The schema job's
-        # matrix notes say why each leg exists.
-        #
-        # PARTS. In the pull request tier each leg with `dbtests` is split
-        # into $PARTS legs: `part` of `parts`. Each runs the schema and its
-        # own share of the database tests. One leg took about 15 minutes,
-        # every other required check 7 or fewer, so this leg alone set the
-        # speed of the merge queue. Part 1 keeps the plain context name, which
-        # the ruleset requires. The other parts are gated by `schema_legs`,
-        # which is required too and fails when any leg of the matrix fails.
-        # The full matrix (nightly, release gate) is not split: nobody waits
-        # for it.
-        env:
-          FULL: ${{ inputs.full_matrix }}
-          LEGS: ${{ inputs.run_schema_legs }}
-          PARTS: 3
-        run: |
-          floor='{"server":"mariadb:10.5","image":"mariadb:10.5.29","dbtests":true}'
-          m118='{"server":"mariadb:11.8","image":"mariadb:11.8","dbtests":true}'
-          my8013='{"server":"mysql:8.0.13","image":"mysql:8.0.13","dbtests":true}'
-          if [ "$FULL" = 'true' ]; then
-            legs="[$floor,$m118,{\"server\":\"mysql:8.0\"},$my8013,{\"server\":\"mysql:9\"}]"
-          elif [ "$LEGS" = 'false' ]; then
-            legs="[$floor]"
-          else
-            legs="[$floor,$m118,$my8013]"
-          fi
-          if [ "$FULL" != 'true' ]; then
-            legs=$(printf '%s' "$legs" | jq -c --argjson n "$PARTS" \
-              '[.[] as $leg | range(1; $n + 1) | $leg + {part: ., parts: $n}]')
-          fi
-          echo "full_matrix=$FULL run_schema_legs=$LEGS -> $legs"
-          printf '%s' "$legs" | jq -e . >/dev/null
-          echo "legs=$legs" >> "$GITHUB_OUTPUT"
-
   schema:
     # Part 1 keeps the plain name: it is a required context. See PARTS.
-    name: schema on ${{ matrix.server }}${{ matrix.part > 1 && format(', part {0} of {1}', matrix.part, matrix.parts) || '' }}
-    needs: schema_plan
+    name: schema on ${{ matrix.server }}${{ matrix.part > 1 && format(', part {0} of 4', matrix.part) || '' }}
     runs-on: ubuntu-latest
     # An unsplit run takes 6 to 15 minutes. A test that hangs otherwise holds
     # the merge queue for GitHub's limit of 6 hours.
@@ -535,27 +555,31 @@ jobs:
         # (far side of the collation boundary), mysql:8.0.13 (the MySQL floor),
         # mysql:8.0 and the advisory mysql:9, which run nightly
         # (fogproject-nightly.yml) and in the release gate. `server` names
-        # stay byte-identical to the check context names. A leg with no
-        # `image` below runs the image of the same name as `server`: mysql:8.0
-        # and mysql:9.
+        # stay byte-identical to the check context names. A leg runs the image
+        # of the same name; mariadb:10.5 runs the pinned 10.5.29.
         #
         # A pull request that touches the schema (run_schema_legs, set by the
         # caller's path filter) also runs mariadb:11.8 and mysql:8.0.13 in the
         # pull request tier. Their contexts are not required; the `schema_legs`
         # job below gathers them into the one required context.
         #
-        # The legs come from the `schema_plan` job as an include-only matrix:
-        # one leg per entry, each with its own fields. The per-leg notes
-        # below describe the entries the plan writes.
-        #
         # WHY NOT `server: [...]` PLUS A STATIC `include:`. An include entry
         # whose `server` is not in the `server` list does not attach to a
         # leg: it ADDS one. So the pull request tier, which listed only
         # mariadb:10.5, has run mariadb:11.8 and mysql:8.0.13 on every pull
-        # request too (found on fogproject#3220). The plan writes only the
-        # legs that should run, with their fields.
-        include: ${{ fromJSON(needs.schema_plan.outputs.legs) }}
-        # Per-leg notes (the entries are in schema_plan):
+        # request too (found on fogproject#3220). So the image and "runs the
+        # database tests" are worked out in the steps, from `server`.
+        server: ${{ fromJSON(inputs.full_matrix && '["mariadb:10.5","mariadb:11.8","mysql:8.0","mysql:8.0.13","mysql:9"]' || inputs.run_schema_legs && '["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]' || '["mariadb:10.5"]') }}
+        # PARTS. In the pull request tier each leg is split into 4. Each part
+        # runs the schema and its own share of the database tests, which
+        # tests/run-all.sh of the branch picks by the time each one takes.
+        # Part 1 keeps the plain context name, which the ruleset requires. The
+        # other parts are gated by `schema_legs`, which is required too and
+        # fails when any leg of the matrix fails. The full matrix (nightly,
+        # release gate) is not split: nobody waits for it. The number is also
+        # in `name` above and in PARTS of the test step.
+        part: ${{ fromJSON(!inputs.full_matrix && (inputs.run_db_floor || inputs.run_schema_legs) && '[1,2,3,4]' || '[1]') }}
+        # Per-leg notes:
         #
           # The realistic floor, and the exact version in the GH-1147 report
           # (10.5.29 on Rocky 9). Also the first time anyone has actually RUN
@@ -564,7 +588,7 @@ jobs:
           # supported floor and a floating 10.5 tag moves under it. `server`
           # stays `mariadb:10.5`: it names a required check context, and a
           # rename would leave every open pull request waiting on a check that
-          # never reports. Entry: mariadb:10.5, image mariadb:10.5.29, dbtests.
+          # never reports. It runs the DB-backed tests.
           #
           # The far side of the collation boundary. This leg was pinned at
           # 11.4 on the strength of fogproject GH-1152's opening claim that
@@ -580,16 +604,15 @@ jobs:
           # So this leg was a duplicate of the 10.5 one and could never have
           # exercised the thing it was added for. 11.8 can. (fogproject
           # scripts/background_scripts/probe_schema_collation_matrix.sh.)
-          # 10.5 cannot see this boundary. Entry: mariadb:11.8, dbtests.
+          # 10.5 cannot see this boundary. It runs the DB-backed tests.
           #
           # The MySQL floor. 8.0.13 is the first MySQL that takes an expression
           # as a column DEFAULT, so it is the oldest MySQL the schema can
           # install on. It runs the DB-backed tests as well as the schema.
-          # Entry: mysql:8.0.13, dbtests.
           #
           # mysql:8.0 (full matrix only; nightly and release gate). MySQL has
           # never had the UCA-14.0.0 collations at all, so it catches the same
-          # class of failure from the other vendor. Its image is `server`.
+          # class of failure from the other vendor.
           #
           # mysql:9 (full matrix only; ADVISORY). Ubuntu 26.10 ships MySQL 9,
           # and that is where FOG first broke on MySQL (fogproject #2115,
@@ -597,7 +620,12 @@ jobs:
           # leg here can be MySQL's change, not the pull request's. It is not
           # a required context. It still goes red on a failure. Do not add
           # continue-on-error: that turns a failure green, which is how the
-          # MySQL break went unseen. Its image is `server`.
+          # MySQL break went unseen.
+
+    env:
+      # The image of the leg, and whether it runs the DB-backed tests.
+      IMAGE: ${{ matrix.server == 'mariadb:10.5' && 'mariadb:10.5.29' || matrix.server }}
+      DBTESTS: ${{ contains(fromJSON('["mariadb:10.5","mariadb:11.8","mysql:8.0.13"]'), matrix.server) }}
 
     steps:
       - name: Check out the pull request
@@ -674,12 +702,12 @@ jobs:
           img=
           for wait in 0 20 60; do
             sleep "$wait"
-            for src in "mirror.gcr.io/library/${{ matrix.image || matrix.server }}" "docker.io/library/${{ matrix.image || matrix.server }}"; do
+            for src in "mirror.gcr.io/library/$IMAGE" "docker.io/library/$IMAGE"; do
               if docker pull -q "$src"; then img=$src; break 2; fi
               echo "pull of $src failed; trying the next source"
             done
           done
-          [ -n "$img" ] || { echo "::error::could not pull ${{ matrix.image || matrix.server }} from either source"; exit 1; }
+          [ -n "$img" ] || { echo "::error::could not pull $IMAGE from either source"; exit 1; }
           extra=
           case "$img" in
             */mysql:*) extra='--innodb-log-spin-cpu-abs-lwm=4294967295 --innodb-log-wait-for-flush-spin-hwm=0 --innodb-purge-threads=1 --innodb-flush-log-at-trx-commit=0 --performance-schema=0' ;;
@@ -704,6 +732,25 @@ jobs:
           extensions: pdo_mysql, gettext, openssl, json, apcu
           coverage: none
 
+      # The same step as in the `suite` job. Keep the two lists equal.
+      - name: Do not load the PHP extensions that FOG never uses
+        if: steps.schema_test.outputs.present == 'true'
+        shell: bash
+        env:
+          PHPV: '7.4'
+          UNUSED: >-
+            amqp ast dba ds enchant ffi igbinary imagick imap memcache
+            memcached mongodb msgpack odbc pdo_dblib pdo_firebird pdo_odbc
+            pdo_pgsql pdo_sqlsrv pgsql pspell redis snmp soap sqlsrv tidy
+            xmlrpc xsl yaml zmq
+        run: |
+          off=()
+          for m in $UNUSED; do
+            [ ! -e "/etc/php/$PHPV/mods-available/$m.ini" ] || off+=("$m")
+          done
+          [ "${#off[@]}" -eq 0 ] || sudo phpdismod -v "$PHPV" "${off[@]}"
+          php -m | tr '\n' ' '
+
       # The DB-backed contract tests need opis/json-schema from the ROOT
       # composer.json require-dev, the same as the `suite` job. Only the leg
       # that runs the DB-backed tests needs it. A branch with no root
@@ -712,7 +759,7 @@ jobs:
       - name: Install the root dev dependencies
         if: >-
           steps.schema_test.outputs.present == 'true'
-          && matrix.dbtests
+          && env.DBTESTS == 'true'
         shell: bash
         run: |
           if [ -f composer.json ] && grep -q '"require-dev"' composer.json; then
@@ -734,7 +781,7 @@ jobs:
       - name: Allow unprivileged user namespaces
         if: >-
           steps.schema_test.outputs.present == 'true'
-          && matrix.dbtests
+          && env.DBTESTS == 'true'
         shell: bash
         run: |
           f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
@@ -793,7 +840,7 @@ jobs:
         # the jsdom finder is untouched. Keep the version equal to the suite job.
         if: >-
           steps.schema_test.outputs.present == 'true'
-          && matrix.dbtests
+          && env.DBTESTS == 'true'
           && hashFiles('tests/lib/find-jsdom.js') != ''
         run: |
           npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/jsdom" jsdom@31.2.0
@@ -815,7 +862,7 @@ jobs:
       # NOT `continue-on-error`. A gate nobody can fail is the thing this step
       # exists to stop.
       #
-      # THREE LEGS, chosen by `dbtests` in the matrix: the MariaDB floor
+      # THREE LEGS, chosen by DBTESTS above: the MariaDB floor
       # (10.5.29), the far side of the collation boundary (11.8) and the MySQL
       # floor (8.0.13). The pull request tier runs the floor leg only. The
       # full matrix (nightly, release gate) runs all three. These tests assert
@@ -831,7 +878,7 @@ jobs:
       - name: Run the DB-backed tests
         if: >-
           steps.schema_test.outputs.present == 'true'
-          && matrix.dbtests
+          && env.DBTESTS == 'true'
         env:
           # A dbname, unlike the schema step's DSN: these tests create
           # TEMPORARY tables, and a connection with no default database
@@ -840,7 +887,7 @@ jobs:
           FOG_TEST_USER: root
           FOG_TEST_PASS: ""
           PART: ${{ matrix.part || 1 }}
-          PARTS: ${{ matrix.parts || 1 }}
+          PARTS: ${{ inputs.full_matrix && 1 || 4 }}
         # `shell: bash` for pipefail, the same reason the schema step above
         # carries it -- without it a pipe into tee swallows php's exit status
         # and the step reports pass whatever the test said.
@@ -858,10 +905,11 @@ jobs:
           # the marked race tests in one serial chain. The walks go first
           # because they are the slowest, so they start at once.
           #
-          # Of a split leg, each part takes every $PARTS-th test of the same
-          # list, so each test runs in exactly one part and a new test needs
-          # no edit here. The walks are first in the list, so each part gets
-          # one of them.
+          # Of a split leg, run-all.sh picks the tests of this part
+          # (FOG_TEST_PART) from the same list, by the time that each one
+          # takes, so the serial chains are about the same length. Each test
+          # is in exactly one part and a new test needs no edit here. A runner
+          # that knows no parts gets every $PARTS-th test instead.
           #
           # An older branch (stable before that change, frozen working-1.6)
           # has neither, so it falls through to the serial loop below. That
@@ -876,8 +924,16 @@ jobs:
               echo "::error::No test names FOG_TEST_DSN. This step is checking nothing."
               exit 1
             fi
-            mine=$(printf '%s\n' $walks $rest | awk -v n="$PARTS" -v p="$PART" '(NR - 1) % n == p - 1')
-            echo "part $PART of $PARTS: $(printf '%s\n' $mine | wc -l) of $(printf '%s\n' $walks $rest | wc -l) tests"
+            total=$(printf '%s\n' $walks $rest | wc -l)
+            if grep -q FOG_TEST_PART tests/run-all.sh; then
+              export FOG_TEST_PART=$PART/$PARTS
+              mine="$walks $rest"
+              count=$(FOG_TEST_LIST=1 sh tests/run-all.sh $mine | wc -l)
+            else
+              mine=$(printf '%s\n' $walks $rest | awk -v n="$PARTS" -v p="$PART" '(NR - 1) % n == p - 1')
+              count=$(printf '%s\n' $mine | wc -l)
+            fi
+            echo "part $PART of $PARTS: $count of $total tests"
             # Unquoted on purpose: one argument per path. Test paths carry no
             # spaces.
             sh tests/run-all.sh $mine 2>&1 | tee "$RUNNER_TEMP/dbtests.txt"
@@ -921,7 +977,7 @@ jobs:
         if: always() && steps.schema_test.outputs.present == 'true'
         run: |
           {
-            echo "### schema on ${{ matrix.server }}, part ${{ matrix.part || 1 }} of ${{ matrix.parts || 1 }}"
+            echo "### schema on ${{ matrix.server }}, part ${{ matrix.part }}"
             echo ''
             echo '```'
             cat "$RUNNER_TEMP/schema.txt" 2>/dev/null || echo 'no output'
@@ -943,24 +999,23 @@ jobs:
   # floor's own context says which leg it was.
   schema_legs:
     name: schema legs (mariadb:11.8, mysql:8.0.13)
-    needs: [schema_plan, schema]
+    needs: schema
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Every schema leg passed
         # Only `success` passes. The matrix always runs (a filtered leg
-        # skips its steps and still succeeds), so `skipped` here means the
-        # plan failed and no leg ran: that must not read as a pass.
+        # skips its steps and still succeeds), so `skipped` here means that
+        # no leg ran: that must not read as a pass.
         env:
           RESULT: ${{ needs.schema.result }}
-          SERVERS: ${{ needs.schema_plan.outputs.legs }}
+          RAN: ${{ inputs.full_matrix || inputs.run_schema_legs }}
         run: |
-          echo "schema matrix result: $RESULT (servers: $SERVERS)"
+          echo "schema matrix result: $RESULT (mariadb:11.8 and mysql:8.0.13: $RAN)"
           if [ "$RESULT" != success ]; then
-            echo "::error::The schema legs did not pass ($RESULT). Read the 'schema on ...' contexts and 'schema plan'."
+            echo "::error::The schema legs did not pass ($RESULT). Read the 'schema on ...' contexts."
             exit 1
           fi
-          case "$SERVERS" in *mysql:8.0.13*) RAN=true ;; *) RAN=false ;; esac
           {
             echo '### schema legs'
             echo ''
