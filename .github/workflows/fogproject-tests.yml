@@ -358,23 +358,26 @@ jobs:
 
   # THE REQUIRED CONTEXT `tests (PHP 7.4)`. It reports the parts of `suite` in
   # the pull request tier and fails unless every one of them succeeded. In the
-  # full matrix the PHP legs carry their own names, so this job is skipped
-  # there (the nightly badges ignore a skipped job).
+  # full matrix the PHP legs carry their own names, so there it is `suite
+  # result`, a name that the nightly badges do not read. It is never skipped: a
+  # skipped required check counts as success, and in the release gate
+  # (stable-releases.yml) a skipped job here could skip the jobs that need it.
   tests:
-    name: tests (PHP 7.4)
+    name: ${{ inputs.full_matrix && 'suite result' || 'tests (PHP 7.4)' }}
     needs: suite
-    if: ${{ always() && !inputs.full_matrix }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Every part passed
-        # Only `success` passes. A canceled or skipped part tested nothing.
+      - name: Every leg of the suite passed
+        # Only `success` passes. A canceled or skipped leg tested nothing. The
+        # result covers the whole matrix: the parts, or each PHP version.
         env:
           RESULT: ${{ needs.suite.result }}
         run: |
-          echo "parts of the suite: $RESULT"
+          echo "suite: $RESULT"
           if [ "$RESULT" != success ]; then
-            echo "::error::A part of the suite did not pass ($RESULT). Read the 'tests (PHP 7.4), part N' jobs."
+            echo "::error::The suite did not pass ($RESULT). Read the 'tests (PHP ...)' jobs."
             exit 1
           fi
 
