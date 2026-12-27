@@ -95,8 +95,8 @@ jobs:
         # registry hive. Without a tool such a check skips that part and still
         # reports ok, so a skip looks like a pass. chntpw brings reged.
         run: |
-          sudo apt-get install -y -qq chntpw e2fsprogs fdisk gdisk jq ntfs-3g
-          for tool in jq mkfs.ext4 mkntfs ntfsresize reged resize2fs sfdisk sgdisk; do
+          sudo apt-get install -y -qq btrfs-progs chntpw e2fsprogs fdisk gdisk jq ntfs-3g xfsprogs
+          for tool in jq mkfs.btrfs mkfs.ext4 mkfs.xfs mkntfs ntfsresize reged resize2fs sfdisk sgdisk; do
             PATH="$PATH:/usr/sbin:/sbin" command -v "$tool" >/dev/null || {
               echo "::error::$tool is missing after the install, so checks that need it would skip."
               exit 1
