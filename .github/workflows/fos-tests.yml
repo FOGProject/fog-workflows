@@ -90,6 +90,19 @@ jobs:
         # phase B). That check fails, not skips, when either is missing.
         run: sudo apt-get install -y -qq libzstd-dev zstd
 
+      - name: Install the disk and registry tools
+        # Several checks use the real tools on image files and on a real Windows
+        # registry hive. Without a tool such a check skips that part and still
+        # reports ok, so a skip looks like a pass. chntpw brings reged.
+        run: |
+          sudo apt-get install -y -qq chntpw e2fsprogs fdisk gdisk jq ntfs-3g
+          for tool in jq mkfs.ext4 mkntfs ntfsresize reged resize2fs sfdisk sgdisk; do
+            PATH="$PATH:/usr/sbin:/sbin" command -v "$tool" >/dev/null || {
+              echo "::error::$tool is missing after the install, so checks that need it would skip."
+              exit 1
+            }
+          done
+
       - name: Confirm the checkout actually carries the suite
         # Fail loudly rather than green-ly, the same closure fogproject-tests.yml
         # carries. `run:` steps default to `bash -e {0}` with NO pipefail, so a
