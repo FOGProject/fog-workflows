@@ -88,6 +88,23 @@ jobs:
             FOG_CORE="$RUNNER_TEMP/core-$branch" php tests/plugin-classes-load-on-core.test.php
           done
 
+      - name: Compare the plugin part of API v2 with its captured copy
+        # API v2 is frozen (fogproject ADR 0050), and fog-plugins owns the
+        # fields of its plugins. The test installs each plugin in a real
+        # database and builds the document with the core of the Beta line: the
+        # frozen v2 is not on dev-branch. The test skips without core or a
+        # database, so a skip fails here. The MySQL is the one of the runner.
+        shell: bash
+        run: |
+          test -f tests/api-v2-frozen.test.php || exit 0
+          sudo systemctl start mysql.service
+          core=$(ls -d "$RUNNER_TEMP"/core-working-* | sort -V | tail -n 1)
+          git -C "$core" sparse-checkout set packages/web/src packages/web/commons packages/web/lib packages/web/vendor tests/lib
+          export FOG_CORE="$core" FOG_TEST_USER=root FOG_TEST_PASS=root
+          export FOG_TEST_DSN='mysql:host=127.0.0.1;port=3306'
+          php tests/api-v2-frozen.test.php | tee "$RUNNER_TEMP/v2.txt"
+          if grep '^skip' "$RUNNER_TEMP/v2.txt"; then exit 1; fi
+
       - name: Summarize
         if: always()
         run: |
