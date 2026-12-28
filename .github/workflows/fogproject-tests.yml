@@ -173,7 +173,9 @@ jobs:
           # rather than a missing extension. openssl is used by the PKI
           # tests. Both verified against php:7.4-cli, where the bare image
           # fails 7 of 43 for exactly this reason.
-          extensions: gettext, openssl, json
+          # ssh2: tests/store-id.test.php signs in to a real sshd, and in
+          # CI it fails without the extension (fogproject #4177).
+          extensions: gettext, openssl, json, ssh2
           coverage: none
 
       # Every test is a PHP process, and many start hundreds more (one for each
@@ -737,7 +739,8 @@ jobs:
           php-version: '7.4'
           # apcu: the metrics endpoint counts requests only when it is there,
           # so without it those tests skip (fogproject #3290).
-          extensions: pdo_mysql, gettext, openssl, json, apcu
+          # ssh2: as in the `suite` job.
+          extensions: pdo_mysql, gettext, openssl, json, apcu, ssh2
           coverage: none
 
       # The same step as in the `suite` job. Keep the two lists equal.
