@@ -173,8 +173,8 @@ jobs:
           # rather than a missing extension. openssl is used by the PKI
           # tests. Both verified against php:7.4-cli, where the bare image
           # fails 7 of 43 for exactly this reason.
-          # ssh2: tests/store-id.test.php signs in to a real sshd, and it
-          # skips without the extension (fogproject #4177).
+          # ssh2: tests/store-id.test.php signs in to a real sshd, and in
+          # CI it fails without the extension (fogproject #4177).
           extensions: gettext, openssl, json, ssh2
           coverage: none
 
