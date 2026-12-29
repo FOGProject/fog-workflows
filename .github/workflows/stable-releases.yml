@@ -448,7 +448,14 @@ jobs:
         echo "## Commits" >> "$NOTES_FILE"
         echo "" >> "$NOTES_FILE"
         
-        git log ${PREV_TAG}..HEAD --reverse --invert-grep -i --grep="^Stable Release" --grep="^merge stable" --grep="^Merge pull request #" --grep="^chore: fix stale FOG_VERSION/FOG_CHANNEL" --pretty=format:"* %s ([%h](https://github.com/FOGProject/fogproject/commit/%H))" >> "$NOTES_FILE"
+        git log ${PREV_TAG}..HEAD --reverse --invert-grep -i --grep="^Stable Release" --grep="^merge stable" --grep="^Merge pull request #" --grep="^chore: fix stale FOG_VERSION/FOG_CHANNEL" --pretty=format:"* %s ([%h](https://github.com/FOGProject/fogproject/commit/%H))" > "$RUNNER_TEMP/commits.md"
+        # GitHub refuses a release body over 125000 characters. A long list
+        # becomes a link, which leaves room for the other sections.
+        if [ "$(wc -m < "$RUNNER_TEMP/commits.md")" -gt 40000 ]; then
+          echo "[All commits](https://github.com/FOGProject/fogproject/compare/${PREV_TAG}...${TAG})" >> "$NOTES_FILE"
+        else
+          cat "$RUNNER_TEMP/commits.md" >> "$NOTES_FILE"
+        fi
 
     - name: Append Closed Issues
       continue-on-error: true
@@ -529,6 +536,10 @@ jobs:
           --json tagName --jq '.[].tagName'; echo "$TAG"; } | sort -V | tail -n1)
         if [[ $top == "$TAG" ]]; then latest=--latest; else latest=--latest=false; fi
         echo "Latest release by version: $top ($latest)"
+        # The other lists can grow too. Cut the notes rather than lose the release.
+        if [ "$(wc -m < "$NOTES_FILE")" -gt 120000 ]; then
+          python3 -c 'import sys; p=sys.argv[1]; t=open(p, encoding="utf-8").read()[:120000]; open(p, "w", encoding="utf-8").write(t[:t.rfind("\n")] + "\n\nThe list is cut here.\n")' "$NOTES_FILE"
+        fi
         gh release create "$TAG" "$latest" -F "$NOTES_FILE" --target stable --title "$TAG"
 
     - name: Update stable version badge
