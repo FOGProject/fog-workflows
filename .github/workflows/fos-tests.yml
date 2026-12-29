@@ -90,6 +90,12 @@ jobs:
         # phase B). That check fails, not skips, when either is missing.
         run: sudo apt-get install -y -qq libzstd-dev zstd
 
+      - name: Install the GLib headers
+        # tests/checks/fwupd-patch-applies.sh compiles the functions that FOS's
+        # fwupd patches add (FOGProject/fos#319). It fails, not skips, when the
+        # headers are missing.
+        run: sudo apt-get install -y -qq libglib2.0-dev pkg-config
+
       - name: Install the disk and registry tools
         # Several checks use the real tools on image files and on a real Windows
         # registry hive. Without a tool such a check skips that part and still
