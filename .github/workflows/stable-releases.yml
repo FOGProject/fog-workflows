@@ -457,25 +457,11 @@ jobs:
           cat "$RUNNER_TEMP/commits.md" >> "$NOTES_FILE"
         fi
 
-    - name: Append Closed Issues
+    - name: Leave out the Beta line and append the closed issues
       continue-on-error: true
       env:
         GH_TOKEN: ${{ steps.app-token.outputs.token }}
-      run: |
-        prevDate=$(git log -1 --format=%aI "$PREV_TAG")
-        closedIssues=$(gh issue list --repo FOGProject/fogproject \
-          --search "is:issue is:closed closed:>=$prevDate" \
-          --limit 100 \
-          --json number,title,url \
-          --jq '.[] | "* \(.title) ([#\(.number)](\(.url)))"')
-          
-        if [ -n "$closedIssues" ]; then
-          echo "" >> "$NOTES_FILE"
-          echo "---" >> "$NOTES_FILE"
-          echo "" >> "$NOTES_FILE"    
-          echo "## Closed Issues Since Last Release" >> "$NOTES_FILE"
-          echo "$closedIssues" >> "$NOTES_FILE"
-        fi
+      run: python3 fog-workflows/scripts/release_notes_lists.py "$PREV_TAG" "$NOTES_FILE"
 
     - name: Append and Update Security Advisories
       continue-on-error: true
