@@ -96,6 +96,12 @@ jobs:
         # headers are missing.
         run: sudo apt-get install -y -qq libglib2.0-dev pkg-config
 
+      - name: Install the Secure Boot signing tool
+        # tests/checks/firmware-update.sh signs a test EFI helper with sbsign,
+        # as the FOG installer does (FOGProject/fos#319). It fails, not skips,
+        # when sbsign is missing.
+        run: sudo apt-get install -y -qq openssl sbsigntool
+
       - name: Install the disk and registry tools
         # Several checks use the real tools on image files and on a real Windows
         # registry hive. Without a tool such a check skips that part and still
