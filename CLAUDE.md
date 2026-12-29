@@ -117,9 +117,10 @@ don't "simplify" those back to the default `GITHUB_TOKEN` just because the call 
      everything below if the computed tag matches the previous release tag).
   3. Triggers `run_all_distros.yml` (same repo — see below) and polls for its result.
   4. Merges the PR only if validation passed; closes it (and posts to Discord) if not.
-  5. Tags `stable`, builds release notes (commit log minus routine/merge commits, closed
-     issues since the previous tag, new security advisories — and patches those advisories'
-     `patched_versions`), and publishes a GitHub Release.
+  5. Tags `stable`, builds release notes (commit log minus routine/merge commits, the
+     closed issues that the release's pull requests name — `scripts/release_notes_lists.py`, which
+     also leaves out pull requests into `working-*` — new security advisories — and patches those
+     advisories' `patched_versions`), and publishes a GitHub Release.
   6. Updates `badges/stable.json` here, then opens/merges a `stable` → `dev-branch` PR to sync
      the release commit back.
   7. Announces success/failure to Discord (`secrets.DISCORD_WEBHOOK`) at the relevant steps.

@@ -18,13 +18,20 @@ import sys
 from datetime import datetime, timezone
 
 REPO = "FOGProject/fogproject"
-# "Closes #1", and "Closes #1, #2 and #3".
+# "Closes #1", and "Closes #1, #2 and #3". "Refs #1" does not count: it can
+# name an issue that is only partly done.
+ISSUE = r"[*]*(?:FOGProject/fogproject)?#\d+[*]*"
 CLOSES = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
-    r"((?:(?:FOGProject/fogproject)?#\d+(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+)?)+)",
+    rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+({ISSUE}(?:(?:[ \t,;&]|and\b)+{ISSUE})*)",
     re.I,
 )
 NUMBER = re.compile(r"(?<![\w/-])(?:FOGProject/fogproject)?#(\d+)")
+
+
+def closed_by(text):
+    """The numbers that a text closes. An issue URL counts as #number."""
+    text = re.sub(rf"https://github\.com/{REPO}/issues/(\d+)", r"#\1", text)
+    return {number for closes in CLOSES.findall(text) for number in NUMBER.findall(closes)}
 
 
 def git(*args):
@@ -66,10 +73,9 @@ def main(previous, notes_file):
         if number in beta:
             continue
         commit = merges[number]
-        titles = pull["title"] + "\n" + git("log", f"{commit}^1..{commit}^2", "--no-merges", "--format=%s")
-        named.update(NUMBER.findall(titles))
-        for closes in CLOSES.findall(pull["body"] or ""):
-            named.update(NUMBER.findall(closes))
+        commits = ("log", f"{commit}^1..{commit}^2", "--no-merges")
+        named.update(NUMBER.findall(pull["title"] + "\n" + git(*commits, "--format=%s")))
+        named |= closed_by((pull["body"] or "") + "\n" + git(*commits, "--format=%B"))
 
     tagged = int(git("log", "-1", "--format=%ct", previous))
     since = datetime.fromtimestamp(tagged, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
