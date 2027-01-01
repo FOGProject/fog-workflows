@@ -23,12 +23,20 @@ name: fog-plugins test suite
 
 on:
   workflow_call:
+    inputs:
+      tested:
+        description: '"true" when the merge queue does not need to test these files again (.github/actions/tested-tree).'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: fog-plugins-tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # A skipped matrix job does not fill in its name, and its required check then
+  # never reports. So each leg starts, and its steps do nothing.
   suite:
     name: tests (PHP ${{ matrix.php }}${{ matrix.advisory && ', advisory' || '' }})
     runs-on: ubuntu-latest
@@ -50,9 +58,11 @@ jobs:
 
     steps:
       - name: Check out the pull request
+        if: inputs.tested != 'true'
         uses: actions/checkout@v7
 
       - name: Set up PHP ${{ matrix.php }}
+        if: inputs.tested != 'true'
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
@@ -64,6 +74,7 @@ jobs:
           coverage: none
 
       - name: Run the suite
+        if: inputs.tested != 'true'
         # `shell: bash` for pipefail. The default shell is `bash -e {0}` with
         # no pipefail, so the step takes its exit status from tee, and a failing
         # suite reports pass. fos-tests.yml and fogproject-tests.yml already
@@ -72,6 +83,7 @@ jobs:
         run: sh tests/run-all.sh | tee "$RUNNER_TEMP/suite.txt"
 
       - name: Compile the plugin classes on the real FOG core
+        if: inputs.tested != 'true'
         # The suite uses stand-ins for core. They cannot show a plugin class
         # that does not fit its core parent, and PHP then stops every page
         # (FOGProject/fogproject#3631). The core trees go outside the
@@ -89,6 +101,7 @@ jobs:
           done
 
       - name: Compare the plugin part of API v2 with its captured copy
+        if: inputs.tested != 'true'
         # API v2 is frozen (fogproject ADR 0050), and fog-plugins owns the
         # fields of its plugins. The test installs each plugin in a real
         # database and builds the document with the core of the Beta line: the
@@ -106,7 +119,7 @@ jobs:
           if grep '^skip' "$RUNNER_TEMP/v2.txt"; then exit 1; fi
 
       - name: Summarize
-        if: always()
+        if: always() && inputs.tested != 'true'
         run: |
           {
             echo "### PHP ${{ matrix.php }}"
