@@ -24,13 +24,17 @@ distro install-validation workflows for the
 from `fogproject` so that these workflows can run on their own schedule, independent of
 activity/permissions in the main repo.
 
-There is no build, lint, or test tooling here — all "development" is editing YAML workflow
+There is no build or lint tooling here, and the only test is
+`.github/actions/tested-tree/test.sh`. All other "development" is editing YAML workflow
 files under `.github/workflows/` and validating behavior via `workflow_dispatch` runs or by
 reading Actions run logs/summaries in GitHub.
 
 ## Repository layout
 
 - `.github/workflows/` — the actual product of this repo (see below).
+- `.github/actions/tested-tree/` — tells a merge queue run that the pull request already passed
+  with the same files, so the tests do not run twice. fos, fog-plugins, fog-agent, fog-node and
+  udpcast use it. Run its `test.sh` after a change: nothing runs it in CI.
 - `badges/*.json` — [shields.io endpoint badge](https://shields.io/badges/endpoint-badge) JSON
   files (`dev-branch.json`, `working-1.6.json`, `stable.json`). These are read by badges in
   `fogproject`'s README and are committed to by the workflows themselves via the GitHub API

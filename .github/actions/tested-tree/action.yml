@@ -1,0 +1,77 @@
+name: Tested tree
+description: >-
+  Tells a merge queue run that the run of the pull request already passed with
+  the same files, so that the tests need not run twice.
+
+# In a pull_request run, this records what the run tests: an artifact whose name
+# has the tree, the base commit and a hash of `also`. In a merge_group run, it
+# looks for that record. `skip` is `true` only with full proof (tested-tree.sh).
+# In every other case it is empty.
+#
+# The caller runs this in a job of its own, and its test jobs read the output:
+#
+#   tested:
+#     runs-on: ubuntu-latest
+#     timeout-minutes: 5
+#     permissions: { actions: read, contents: read, pull-requests: read }
+#     outputs:
+#       skip: ${{ steps.tested.outputs.skip }}
+#     steps:
+#       - id: tested
+#         uses: FOGProject/fog-workflows/.github/actions/tested-tree@main
+#         with:
+#           jobs: test
+#   test:
+#     needs: tested
+#     if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
+#
+# `!cancelled()` is necessary. Without it, a failure of the `tested` job skips
+# the tests, and GitHub counts a skipped required check as passed.
+#
+# A matrix job must not have that `if:`. A skipped matrix job does not fill in
+# its name, so its required check never reports. Put the condition on each step.
+#
+# Do not use this where a release publishes the files of the queue run (fog-ipxe).
+#
+# fogproject has its own copy of this proof in its tests.yml, because its path
+# filter uses it. Make a change to the proof in both.
+
+inputs:
+  jobs:
+    description: The names of the jobs that must have passed, one on each line, as the checks show them.
+    required: true
+  also:
+    description: >-
+      What the tests read outside the repository, one "owner/repo ref-pattern" on
+      each line, for git ls-remote. A change there is a reason to test again.
+      Called workflows need no line here: their versions are always compared.
+    default: ''
+outputs:
+  skip:
+    description: "`true` when the pull request passed with the same files."
+    value: ${{ steps.check.outputs.skip }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        EVENT: ${{ github.event_name }}
+        WORKFLOW_REF: ${{ github.workflow_ref }}
+        MG_BASE: ${{ github.event.merge_group.base_sha }}
+        MG_REF: ${{ github.event.merge_group.head_ref }}
+        JOBS: ${{ inputs.jobs }}
+        ALSO: ${{ inputs.also }}
+      run: bash "$GITHUB_ACTION_PATH/tested-tree.sh"
+    - if: steps.check.outputs.key != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: tested-tree-${{ steps.check.outputs.key }}
+        path: tested-tree.txt
+        retention-days: 7
+        overwrite: true

@@ -40,6 +40,11 @@ on:
         required: false
         type: string
         default: ''
+      tested:
+        description: '"true" when the merge queue does not need to test these files again (.github/actions/tested-tree).'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: fos-tests-${{ github.event.pull_request.number || github.ref }}
@@ -48,6 +53,8 @@ concurrency:
 jobs:
   suite:
     name: tests
+    # Skipped, the required check still reports, and counts as passed.
+    if: ${{ inputs.tested != 'true' }}
     runs-on: ubuntu-latest
 
     steps:
