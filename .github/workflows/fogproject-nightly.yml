@@ -61,16 +61,21 @@ jobs:
           # fall back to a stale branch name.
           heads=$(git ls-remote --heads https://github.com/FOGProject/fogproject.git 'refs/heads/working-*')
           # ls-remote patterns match the ref TAIL, so filter the names exactly.
-          beta=$(printf '%s\n' "$heads" | awk '{print $2}' \
+          lines=$(printf '%s\n' "$heads" | awk '{print $2}' \
             | { grep -E '^refs/heads/working-[0-9]+\.[0-9]+$' || true; } \
-            | sed 's#^refs/heads/##' | sort -V | tail -n 1)
+            | sed 's#^refs/heads/##' | sort -V)
+          beta=$(printf '%s\n' "$lines" | tail -n 1)
           if [ -z "$beta" ]; then
             echo "::error::no working-<major>.<minor> branch found on FOGProject/fogproject"
             exit 1
           fi
           echo "Beta line: $beta"
           echo "beta=$beta" >> "$GITHUB_OUTPUT"
-          echo "list=[\"dev-branch\",\"$beta\"]" >> "$GITHUB_OUTPUT"
+          # Every working-* branch, not only the newest: while a release
+          # candidate is open, its own line still takes the fixes.
+          list=$(printf '%s\n' dev-branch $lines | jq -Rnc '[inputs]')
+          echo "Branches: $list"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
 
   matrix:
     needs: branches
@@ -80,8 +85,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # dev-branch is the patch line for the release on stable. The second
-        # entry is the Beta line, found by the `branches` job.
+        # dev-branch is the patch line for the release on stable. The others
+        # are the working-* branches, found by the `branches` job.
         branch: ${{ fromJSON(needs.branches.outputs.list) }}
     uses: ./.github/workflows/fogproject-tests.yml
     with:
