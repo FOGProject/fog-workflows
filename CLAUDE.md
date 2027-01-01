@@ -266,12 +266,13 @@ don't "simplify" those back to the default `GITHUB_TOKEN` just because the call 
 ## fogproject-nightly.yml
 
 - Runs fogproject's full version matrix nightly (06:17 UTC) and on `workflow_dispatch`, for
-  `dev-branch` and the Beta line (the newest `working-*`, found by the `branches` job). It calls `fogproject-tests.yml` with `full_matrix: true` and
+  `dev-branch` and every `working-*` branch (found by the `branches` job). It calls `fogproject-tests.yml` with `full_matrix: true` and
   `advisory_php: true`. Pull requests call the same file with `full_matrix: false`: PHP 7.4 and the
   `mariadb:10.5` floor leg only. mariadb:11.8, mysql:8.0.13, mysql:8.0 and mysql:9 run nightly.
 - The `branches` job runs first. It finds the Beta line as the newest `working-<major>.<minor>`
   branch of fogproject (`git ls-remote`, anchored regex, `sort -V`), and fails if it finds none.
-  The matrix is `["dev-branch", <beta>]`, so nothing needs editing when 1.9 releases.
+  The matrix is `dev-branch` and every `working-<major>.<minor>` branch. While a release candidate
+  is open, its own line is not the newest one, and it still takes the fixes.
   The Beta branch's badges are also written to `beta/<slug>.json`, plus `beta/branch.json`
   (label `Feature/Beta`, message the branch name).
 - The `badges` job writes shields.io endpoint JSON to fogproject's orphan branch `ci-badges`,
