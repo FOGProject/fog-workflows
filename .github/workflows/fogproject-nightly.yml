@@ -108,6 +108,7 @@ jobs:
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
           repositories: "fogproject"
+          permission-contents: write
 
       - name: Read this run's leg results
         env:
@@ -251,6 +252,7 @@ jobs:
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
           repositories: "fogproject"
+          permission-issues: write
 
       - name: Open or update the nightly issue
         env:

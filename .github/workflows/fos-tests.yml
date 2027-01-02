@@ -74,13 +74,13 @@ jobs:
   # exactly one (tests/checks/run-all-parts.sh). The job `tests` below holds the
   # required name.
   suite:
-    name: tests, part ${{ matrix.part }}/4
+    name: tests, part ${{ matrix.part }}/${{ strategy.job-total }}
     if: ${{ inputs.tested != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # The 4 is also in `name` above and in FOG_TEST_PART below.
+        # Number the parts from 1 with no gap. The steps read how many there are.
         part: [1, 2, 3, 4]
 
     steps:
@@ -187,7 +187,7 @@ jobs:
         # failing 12 of 278 statements (fogproject GH-1241).
         shell: bash
         env:
-          FOG_TEST_PART: ${{ matrix.part }}/4
+          FOG_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}
           SEED: ${{ inputs.seed }}
           LAYOUTS: ${{ inputs.layouts }}
           SEEDS: ${{ inputs.seeds }}
@@ -196,10 +196,10 @@ jobs:
       - name: Summarise
         if: ${{ always() && steps.plan.outputs.run == 'true' }}
         env:
-          PART: ${{ matrix.part }}
+          PART: ${{ matrix.part }} of ${{ strategy.job-total }}
         run: |
           {
-            echo "### FOS test suite, part $PART of 4"
+            echo "### FOS test suite, part $PART"
             echo ''
             echo '```'
             tail -n 30 "$RUNNER_TEMP/suite.txt" 2>/dev/null || echo 'suite produced no output'

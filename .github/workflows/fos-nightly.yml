@@ -23,6 +23,12 @@ on:
     - cron: '37 5 * * *'
   workflow_dispatch:
 
+# A dispatch waits for the run in progress. Else it cancels that run's suite,
+# and the night reads as red.
+concurrency:
+  group: fos-nightly
+  cancel-in-progress: false
+
 permissions:
   contents: read
   actions: read
@@ -32,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       seed: ${{ steps.seed.outputs.seed }}
+      layouts: ${{ steps.seed.outputs.layouts }}
+      seeds: ${{ steps.seed.outputs.seeds }}
     steps:
       # deploy-size-before-erase.sh uses SEED to SEED+19, so the seeds of two
       # nights are 100 apart.
@@ -39,7 +47,11 @@ jobs:
         run: |
           seed="$(date -u +%Y%m%d)00"
           echo "SEED: $seed"
-          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          {
+            echo "seed=$seed"
+            echo "layouts=3000"
+            echo "seeds=20"
+          } >> "$GITHUB_OUTPUT"
 
   nightly:
     needs: seed
@@ -48,8 +60,8 @@ jobs:
       repository: FOGProject/fos
       branch: master
       seed: ${{ needs.seed.outputs.seed }}
-      layouts: '3000'
-      seeds: '20'
+      layouts: ${{ needs.seed.outputs.layouts }}
+      seeds: ${{ needs.seed.outputs.seeds }}
 
   badge:
     needs: nightly
@@ -64,6 +76,7 @@ jobs:
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
           repositories: "fos"
+          permission-contents: write
 
       - name: Publish the badge to ci-badges
         env:
@@ -73,9 +86,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RESULT" = success ]; then
-            msg=passing colour=brightgreen
+            msg=passing color=brightgreen
           else
-            msg=failing colour=red
+            msg=failing color=red
           fi
           url="https://x-access-token:${GH_TOKEN}@github.com/FOGProject/fos.git"
           work="$RUNNER_TEMP/ci-badges-clone"
@@ -94,7 +107,7 @@ jobs:
             fi
           fi
           printf '{"schemaVersion": 1, "label": "FOS nightly tests", "message": "%s", "color": "%s"}\n' \
-            "$msg" "$colour" > "$work/nightly.json"
+            "$msg" "$color" > "$work/nightly.json"
           cd "$work"
           git add nightly.json
           if git diff --cached --quiet; then
@@ -121,6 +134,7 @@ jobs:
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
           repositories: "fos"
+          permission-issues: write
 
       - name: Open or update the nightly issue
         env:
@@ -128,6 +142,8 @@ jobs:
           RUN_TOKEN: ${{ github.token }}
           BADGE_RESULT: ${{ needs.badge.result }}
           SEED: ${{ needs.seed.outputs.seed }}
+          LAYOUTS: ${{ needs.seed.outputs.layouts }}
+          SEEDS: ${{ needs.seed.outputs.seeds }}
         shell: bash
         run: |
           set -euo pipefail
@@ -148,8 +164,8 @@ jobs:
           fi
           repo=FOGProject/fos
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          body=$(printf 'These jobs of the nightly test run failed:\n\n%s\n\nRun: %s\nSEED of this run: %s (LAYOUTS=3000, SEEDS=20). tests/README.md says how to repeat a check with it.\n' \
-            "$(printf '%s\n' "$failing" | sed 's/^/- /')" "$run_url" "$SEED")
+          body=$(printf 'These jobs of the nightly test run failed:\n\n%s\n\nRun: %s\nSEED of this run: %s (LAYOUTS=%s, SEEDS=%s). tests/README.md says how to repeat a check with it.\n' \
+            "$(printf '%s\n' "$failing" | sed 's/^/- /')" "$run_url" "$SEED" "$LAYOUTS" "$SEEDS")
 
           # No early-exit grep: runners ignore SIGPIPE, so grep -q could make
           # the writer fail and read as "label missing".
