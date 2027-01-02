@@ -148,7 +148,14 @@ don't "simplify" those back to the default `GITHUB_TOKEN` just because the call 
   non-gawk `awk`, so the job would exit 2 rather than go quietly wrong — but installing it is
   what makes the suite actually run. Added because `fos` had four workflows and all of them were
   release or `workflow_dispatch`, so none of its fifteen assertion harnesses had ever run on a
-  pull request.
+  pull request. The suite runs in four parts on four machines (`FOG_TEST_PART`), and the job
+  `tests`, which holds the required name, passes only when every part passed. On a fos branch
+  whose `run-all.sh` has no parts, part 1 runs everything.
+
+- **`fos-nightly.yml`** — runs `fos-tests.yml` on fos `master` nightly (05:37 UTC) and on
+  `workflow_dispatch`, with a new `SEED`, `LAYOUTS=3000` and `SEEDS=20`. It writes the badge
+  `nightly.json` to fos's orphan branch `ci-badges`, and opens or comments on one fos issue with
+  the label `ci-nightly` when the run is red.
 
 - **`fogproject-pr-regen.yml`** — regenerates fogproject's derived files *on a pull request*
   rather than on the base branch after it merges. `workflow_call` only, invoked by a `regen`

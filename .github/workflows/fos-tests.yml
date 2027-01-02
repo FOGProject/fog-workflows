@@ -45,17 +45,43 @@ on:
         required: false
         type: string
         default: ''
+      # The three values of the random checks. Only fos-nightly.yml sets them.
+      # Empty keeps the value that each check has for itself.
+      seed:
+        description: 'SEED for all-disks-rules.sh and deploy-size-before-erase.sh.'
+        required: false
+        type: string
+        default: ''
+      layouts:
+        description: 'LAYOUTS for all-disks-rules.sh.'
+        required: false
+        type: string
+        default: ''
+      seeds:
+        description: 'SEEDS for deploy-size-before-erase.sh.'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: fos-tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # PARTS. The suite is CPU work, and one machine needed 8 to 12 minutes for it,
+  # so it runs in four parts on four machines. tests/run-all.sh of the branch
+  # decides which check is in which part, and pins that every check is in
+  # exactly one (tests/checks/run-all-parts.sh). The job `tests` below holds the
+  # required name.
   suite:
-    name: tests
-    # Skipped, the required check still reports, and counts as passed.
+    name: tests, part ${{ matrix.part }}/${{ strategy.job-total }}
     if: ${{ inputs.tested != 'true' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Number the parts from 1 with no gap. The steps read how many there are.
+        part: [1, 2, 3, 4]
 
     steps:
       - name: Check out the pull request
@@ -64,7 +90,33 @@ jobs:
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.branch || github.ref }}
 
+      - name: Confirm the checkout carries the suite, and see if it has parts
+        # Fail loudly rather than green-ly, the same closure fogproject-tests.yml
+        # carries. `run:` steps default to `bash -e {0}` with NO pipefail, so a
+        # missing runner exits 127 into a tee that exits 0 and the step PASSES.
+        # That mode is reachable here the moment the `repository` input is used,
+        # so it is closed before anything can rely on a green check.
+        #
+        # A branch cut before the parts has a run-all.sh that ignores
+        # FOG_TEST_PART. There part 1 runs the whole suite, and the other parts
+        # do nothing.
+        id: plan
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          if [ ! -f tests/run-all.sh ]; then
+            echo "::error::No tests/run-all.sh in ${{ inputs.repository || github.repository }}@${{ inputs.branch || github.ref }}."
+            echo "::error::Nothing was tested. Check the repository/branch inputs."
+            exit 1
+          fi
+          if grep FOG_TEST_PART tests/run-all.sh >/dev/null || [ "$PART" = 1 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::tests/run-all.sh of this branch has no parts. Part 1 runs the whole suite, and part $PART does nothing."
+          fi
+
       - name: Install gawk
+        if: steps.plan.outputs.run == 'true'
         # NOT optional, and not a harness convenience. procsfdisk.awk uses
         # asort() and PROCINFO and funcs.sh uses gensub(); ubuntu-latest resolves
         # `awk` to mawk, which has none of them. Measured with `gawk
@@ -92,24 +144,28 @@ jobs:
           fi
 
       - name: Install the zstd library and tool
+        if: steps.plan.outputs.run == 'true'
         # tests/checks/fogzchunk.sh compiles FOS's fogzchunk.c against libzstd
         # and checks its output with the zstd CLI (FOGProject/fogproject#2331
         # phase B). That check fails, not skips, when either is missing.
         run: sudo apt-get install -y -qq libzstd-dev zstd
 
       - name: Install the GLib headers
+        if: steps.plan.outputs.run == 'true'
         # tests/checks/fwupd-patch-applies.sh compiles the functions that FOS's
         # fwupd patches add (FOGProject/fos#319). It fails, not skips, when the
         # headers are missing.
         run: sudo apt-get install -y -qq libglib2.0-dev pkg-config
 
       - name: Install the Secure Boot signing tool
+        if: steps.plan.outputs.run == 'true'
         # tests/checks/firmware-update.sh signs a test EFI helper with sbsign,
         # as the FOG installer does (FOGProject/fos#319). It fails, not skips,
         # when sbsign is missing.
         run: sudo apt-get install -y -qq openssl sbsigntool
 
       - name: Install the disk and registry tools
+        if: steps.plan.outputs.run == 'true'
         # Several checks use the real tools on image files and on a real Windows
         # registry hive. Without a tool such a check skips that part and still
         # reports ok, so a skip looks like a pass. chntpw brings reged.
@@ -122,35 +178,53 @@ jobs:
             }
           done
 
-      - name: Confirm the checkout actually carries the suite
-        # Fail loudly rather than green-ly, the same closure fogproject-tests.yml
-        # carries. `run:` steps default to `bash -e {0}` with NO pipefail, so a
-        # missing runner exits 127 into a tee that exits 0 and the step PASSES.
-        # That mode is reachable here the moment the `repository` input is used,
-        # so it is closed before anything can rely on a green check.
-        run: |
-          if [ ! -f tests/run-all.sh ]; then
-            echo "::error::No tests/run-all.sh in ${{ inputs.repository || github.repository }}@${{ inputs.branch || github.ref }}."
-            echo "::error::Nothing was tested. Check the repository/branch inputs."
-            exit 1
-          fi
-
       - name: Run the suite
+        if: steps.plan.outputs.run == 'true'
         # `shell: bash` and not the default, which is `bash -e {0}` with NO
         # pipefail -- the pipe into tee would discard the suite's exit status and
         # pass whatever tee returned. That is not hypothetical: it is precisely
         # how fogproject's schema job reported green for its whole life while
         # failing 12 of 278 statements (fogproject GH-1241).
         shell: bash
+        env:
+          FOG_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}
+          SEED: ${{ inputs.seed }}
+          LAYOUTS: ${{ inputs.layouts }}
+          SEEDS: ${{ inputs.seeds }}
         run: sh tests/run-all.sh | tee "$RUNNER_TEMP/suite.txt"
 
       - name: Summarise
-        if: always()
+        if: ${{ always() && steps.plan.outputs.run == 'true' }}
+        env:
+          PART: ${{ matrix.part }} of ${{ strategy.job-total }}
         run: |
           {
-            echo '### FOS test suite'
+            echo "### FOS test suite, part $PART"
             echo ''
             echo '```'
-            tail -n 20 "$RUNNER_TEMP/suite.txt" 2>/dev/null || echo 'suite produced no output'
+            tail -n 30 "$RUNNER_TEMP/suite.txt" 2>/dev/null || echo 'suite produced no output'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The required check (`fos / tests` on a fos pull request). It only reports.
+  # It runs always(): a job that is skipped counts as passed on GitHub, so a
+  # failed or cancelled part must not skip this one.
+  tests:
+    name: tests
+    needs: suite
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every part of the suite passed
+        # `skipped` passes only when the caller said that these files are
+        # tested already. A cancelled or skipped part tested nothing.
+        env:
+          RESULT: ${{ needs.suite.result }}
+          TESTED: ${{ inputs.tested }}
+        run: |
+          echo "suite: $RESULT (tested: ${TESTED:-no})"
+          [ "$RESULT" = success ] && exit 0
+          [ "$RESULT" = skipped ] && [ "$TESTED" = true ] && exit 0
+          echo "::error::The suite did not pass ($RESULT). Read the 'tests, part' jobs."
+          exit 1
