@@ -1,0 +1,169 @@
+name: fos nightly tests
+
+# Runs fos's test suite on master once a night, publishes a badge, and opens (or
+# comments on) an issue when it is red. Same shape as fogproject-nightly.yml.
+#
+# WHY. A pull request runs the same checks, but two of them try random cases,
+# and a pull request tries only a few (fos tests/README.md). The nightly tries
+# many more, with a new seed each night.
+#
+# WHERE THE BADGE LIVES. Shields.io endpoint JSON, `nightly.json` on fos's
+# orphan branch `ci-badges`. fos's README.md renders it through
+# img.shields.io/endpoint.
+#
+# WHERE THE ISSUE LIVES. fos issues with the label `ci-nightly`. One open issue
+# collects every red night: a new red night comments on it. A green night does
+# not touch issues. The `issue` job opens it when ANY job of the run failed or
+# was cancelled, or when the badge job failed.
+#
+# Needs the fog-workflows App to hold contents:write and issues:write on fos.
+
+on:
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    outputs:
+      seed: ${{ steps.seed.outputs.seed }}
+    steps:
+      # deploy-size-before-erase.sh uses SEED to SEED+19, so the seeds of two
+      # nights are 100 apart.
+      - id: seed
+        run: |
+          seed="$(date -u +%Y%m%d)00"
+          echo "SEED: $seed"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+
+  nightly:
+    needs: seed
+    uses: ./.github/workflows/fos-tests.yml
+    with:
+      repository: FOGProject/fos
+      branch: master
+      seed: ${{ needs.seed.outputs.seed }}
+      layouts: '3000'
+      seeds: '20'
+
+  badge:
+    needs: nightly
+    # Runs when the suite is red; that is when it matters most.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      - name: Publish the badge to ci-badges
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RESULT: ${{ needs.nightly.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RESULT" = success ]; then
+            msg=passing colour=brightgreen
+          else
+            msg=failing colour=red
+          fi
+          url="https://x-access-token:${GH_TOKEN}@github.com/FOGProject/fos.git"
+          work="$RUNNER_TEMP/ci-badges-clone"
+          # An empty ls-remote means the orphan branch does not exist yet.
+          # ls-remote on its own line: a failure must fail the step, not fall
+          # into the orphan path below.
+          remote_heads=$(git ls-remote --heads "$url" ci-badges)
+          if [ -n "$remote_heads" ]; then
+            git clone --quiet --depth=1 --branch ci-badges "$url" "$work"
+          else
+            git clone --quiet --depth=1 "$url" "$work"
+            git -C "$work" switch --orphan ci-badges
+            # Only an empty index is tolerated; `git rm` on no paths fails.
+            if [ -n "$(git -C "$work" ls-files)" ]; then
+              git -C "$work" rm -rfq .
+            fi
+          fi
+          printf '{"schemaVersion": 1, "label": "FOS nightly tests", "message": "%s", "color": "%s"}\n' \
+            "$msg" "$colour" > "$work/nightly.json"
+          cd "$work"
+          git add nightly.json
+          if git diff --cached --quiet; then
+            echo "Badge unchanged. Nothing to commit."
+            exit 0
+          fi
+          # A workflow bot identity, not a person.
+          git -c user.name='fog-workflows[bot]' \
+              -c user.email='fog-workflows[bot]@users.noreply.github.com' \
+              commit -q -m "Nightly test badge for run ${{ github.run_id }}"
+          git push --quiet origin HEAD:ci-badges
+
+  issue:
+    # Its own job, so a badge failure (or a missing badge token) cannot stop
+    # the issue.
+    needs: [seed, nightly, badge]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      - name: Open or update the nightly issue
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RUN_TOKEN: ${{ github.token }}
+          BADGE_RESULT: ${{ needs.badge.result }}
+          SEED: ${{ needs.seed.outputs.seed }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The jobs API lists every job of this run, called-workflow jobs
+          # included. This job is still running, so its conclusion is null
+          # and it never lists itself.
+          failing=$(GH_TOKEN="$RUN_TOKEN" gh api \
+            "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" \
+            --paginate --jq '.jobs[]
+              | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+              | "\(.name) (\(.conclusion))"')
+          if [ "$BADGE_RESULT" != success ]; then
+            failing=$(printf '%s\nbadge job (%s)' "$failing" "$BADGE_RESULT" | sed '/^$/d')
+          fi
+          if [ -z "$failing" ]; then
+            echo "Every job passed. Issues untouched."
+            exit 0
+          fi
+          repo=FOGProject/fos
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          body=$(printf 'These jobs of the nightly test run failed:\n\n%s\n\nRun: %s\nSEED of this run: %s (LAYOUTS=3000, SEEDS=20). tests/README.md says how to repeat a check with it.\n' \
+            "$(printf '%s\n' "$failing" | sed 's/^/- /')" "$run_url" "$SEED")
+
+          # No early-exit grep: runners ignore SIGPIPE, so grep -q could make
+          # the writer fail and read as "label missing".
+          if ! gh label list --repo "$repo" --limit 200 --json name --jq '.[].name' \
+              | grep -xF ci-nightly >/dev/null; then
+            gh label create ci-nightly --repo "$repo" \
+              --description "Nightly test run is red" --color d93f0b
+          fi
+
+          existing=$(gh issue list --repo "$repo" --label ci-nightly --state open \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$repo" --body "$body"
+          else
+            gh issue create --repo "$repo" --label ci-nightly \
+              --title "Nightly tests are red" --body "$body"
+          fi
